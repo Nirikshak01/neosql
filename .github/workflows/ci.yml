@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ember
+          POSTGRES_PASSWORD: ember_test_password
+          POSTGRES_DB: ember_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web UI & embed widget
+        run: |
+          cd web && npm ci && cd ..
+          ./scripts/build-web
+
+      - name: Verify generated prompt.txt is up to date
+        run: |
+          ./scripts/gen-prompt
+          git diff --exit-code internal/agent/prompt.txt
+
+      - name: Run Go unit & Postgres integration tests
+        env:
+          EMBER_TEST_POSTGRES_DSN: postgres://ember:ember_test_password@localhost:5432/ember_test?sslmode=disable
+        run: |
+          go test -v ./internal/...
+
+      - name: Build static binary & check size (< 25 MB)
+        run: |
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o ember ./cmd/ember
+          SIZE=$(stat -c%s ember)
+          echo "Binary size: $SIZE bytes"
+          test "$SIZE" -lt 26214400
+
+      - name: Playwright smoke test
+        working-directory: web
+        run: |
+          npm install --no-save @playwright/test
+          npx playwright install chromium
+          npx playwright test

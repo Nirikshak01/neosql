@@ -1,0 +1,28 @@
+# Binaries & build artifacts
+/ember
+/dist/
+*.exe
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/.vite/
+internal/server/webdist/assets/
+internal/server/webdist/embed.js*
+Ember — OpenUI Buildathon plan and master prompt.pdf
+
+# IDE & OS
+.DS_Store
+*.swp
+.vscode/
+.idea/
+
+# Env & local state
+.env
+.env.local
+.ember/
+playwright-report/
+test-results/

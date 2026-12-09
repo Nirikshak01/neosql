@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR/web"
+
+export DO_NOT_TRACK=1
+npx openui generate src/library/index.ts \
+  --export library \
+  --prompt-options promptOptions \
+  --no-telemetry \
+  --out "$ROOT_DIR/internal/agent/prompt.txt"
+
+echo "Generated internal/agent/prompt.txt ($(wc -l < "$ROOT_DIR/internal/agent/prompt.txt") lines)"
