@@ -22,6 +22,22 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ember_test_password
+          MYSQL_DATABASE: ember_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pember_test_password"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
 
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +52,7 @@ jobs:
 
       - name: Build web UI & embed widget
         run: |
-          cd web && npm ci && cd ..
+          cd web && npm ci && npx tsc --noEmit && cd ..
           ./scripts/build-web
 
       - name: Verify generated prompt.txt is up to date
@@ -44,9 +60,11 @@ jobs:
           ./scripts/gen-prompt
           git diff --exit-code internal/agent/prompt.txt
 
-      - name: Run Go unit & Postgres integration tests
+      - name: Run Go unit & real DB integration tests (Postgres, MySQL, MongoDB)
         env:
           EMBER_TEST_POSTGRES_DSN: postgres://ember:ember_test_password@localhost:5432/ember_test?sslmode=disable
+          EMBER_TEST_MYSQL_DSN: mysql://root:ember_test_password@127.0.0.1:3306/ember_test
+          EMBER_TEST_MONGO_DSN: mongodb://127.0.0.1:27017/ember_test
         run: |
           go test -v ./internal/...
 
@@ -63,3 +81,47 @@ jobs:
           npm install --no-save @playwright/test
           npx playwright install chromium
           npx playwright test
+
+  npm-smoke:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            npm_pkg: ember-db-linux-x64
+            bin: ember
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            npm_pkg: ember-db-darwin-arm64
+            bin: ember
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            npm_pkg: ember-db-win32-x64
+            bin: ember.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build web assets & target binary
+        shell: bash
+        run: |
+          cd web && npm ci && cd ..
+          ./scripts/build-web
+          mkdir -p "npm/${{ matrix.npm_pkg }}/bin"
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -ldflags="-s -w" -o "npm/${{ matrix.npm_pkg }}/bin/${{ matrix.bin }}" ./cmd/ember
+      - name: Test npx ember-db --version
+        shell: bash
+        run: |
+          mkdir -p /tmp/ember-npm-test
+          cd /tmp/ember-npm-test
+          npm init -y
+          npm install "$GITHUB_WORKSPACE/npm/${{ matrix.npm_pkg }}" "$GITHUB_WORKSPACE/npm/ember-db"
+          npx ember-db --version

@@ -3,6 +3,7 @@ package server
 import (
 	"compress/gzip"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -38,6 +40,10 @@ type Server struct {
 	Tokens         *TokenStore
 	Views          *ViewStore
 	GlobalReadOnly bool
+	ServerToken    string
+	AllowCORS      bool
+	authMu         sync.Mutex
+	authFails      map[string][]time.Time
 	mu             sync.RWMutex
 }
 
@@ -50,6 +56,8 @@ func NewServer(reg *connectors.Registry, ag *agent.Agent, tokens *TokenStore, vi
 		Tokens:         tokens,
 		Views:          views,
 		GlobalReadOnly: globalRO,
+		AllowCORS:      true,
+		authFails:      make(map[string][]time.Time),
 	}
 }
 
@@ -60,6 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sources", s.handleListSources)
 	mux.HandleFunc("GET /api/sources/{name}/schema", s.handleSourceSchema)
 	mux.HandleFunc("GET /api/sources/{name}/chips", s.handleSourceChips)
+	mux.HandleFunc("GET /api/sources/{name}/tables/{table}/rows", s.handleTableRows)
+	mux.HandleFunc("GET /api/sources/{name}/tables/{table}/children", s.handleTableChildren)
 	mux.HandleFunc("POST /api/ask", s.handleAsk)
 	mux.HandleFunc("POST /api/tools/query", s.handleToolQuery)
 	mux.HandleFunc("POST /api/tools/propose_change", s.handleToolPropose)
@@ -74,20 +84,107 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /embed", s.handleEmbedPage)
 	mux.HandleFunc("/", s.handleStatic)
 
-	return s.corsMiddleware(mux)
+	return s.serverAuthMiddleware(s.corsMiddleware(mux))
+}
+
+func (s *Server) serverAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.ServerToken == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if s.isAuthRateLimited(ip) {
+			http.Error(w, "too many failed authentication attempts", http.StatusTooManyRequests)
+			return
+		}
+
+		// 1. Query param ?token=... on first browser visit
+		if qTok := r.URL.Query().Get("token"); qTok != "" {
+			if subtle.ConstantTimeCompare([]byte(qTok), []byte(s.ServerToken)) == 1 {
+				http.SetCookie(w, &http.Cookie{
+					Name:     "ember_session",
+					Value:    s.ServerToken,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteLaxMode,
+				})
+				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
+					http.Redirect(w, r, r.URL.Path, http.StatusFound)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.recordAuthFail(ip)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		// 2. Session cookie
+		if c, err := r.Cookie("ember_session"); err == nil {
+			if subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.ServerToken)) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+
+		// 3. Header token
+		hdr := r.Header.Get("X-Ember-Server-Token")
+		if hdr == "" {
+			if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+				hdr = strings.TrimPrefix(auth, "Bearer ")
+			}
+		}
+		if hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(s.ServerToken)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if hdr != "" {
+			s.recordAuthFail(ip)
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+}
+
+func (s *Server) isAuthRateLimited(ip string) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	cutoff := time.Now().Add(-1 * time.Minute)
+	var kept []time.Time
+	for _, t := range s.authFails[ip] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	s.authFails[ip] = kept
+	return len(kept) >= 10
+}
+
+func (s *Server) recordAuthFail(ip string) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	s.authFails[ip] = append(s.authFails[ip], time.Now())
 }
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ember-Token")
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
+		if s.AllowCORS {
+			origin := r.Header.Get("Origin")
+			if origin != "" {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Ember-Token")
+			}
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -532,10 +629,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_url":  s.Agent.Config.BaseURL,
-		"model":     s.Agent.Config.Model,
-		"has_key":   s.Agent.Config.ResolveKey() != "",
-		"read_only": s.GlobalReadOnly,
+		"base_url":     s.Agent.Config.BaseURL,
+		"model":        s.Agent.Config.Model,
+		"has_key":      s.Agent.Config.ResolveKey() != "",
+		"ai_enabled":   s.Agent.Config.IsConfigured(),
+		"offline_demo": s.Agent.Config.Offline,
+		"read_only":    s.GlobalReadOnly,
 	})
 }
 
@@ -565,10 +664,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		s.GlobalReadOnly = *req.ReadOnly
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"base_url":  s.Agent.Config.BaseURL,
-		"model":     s.Agent.Config.Model,
-		"has_key":   s.Agent.Config.ResolveKey() != "",
-		"read_only": s.GlobalReadOnly,
+		"base_url":     s.Agent.Config.BaseURL,
+		"model":        s.Agent.Config.Model,
+		"has_key":      s.Agent.Config.ResolveKey() != "",
+		"ai_enabled":   s.Agent.Config.IsConfigured(),
+		"offline_demo": s.Agent.Config.Offline,
+		"read_only":    s.GlobalReadOnly,
 	})
 }
 

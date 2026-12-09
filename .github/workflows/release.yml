@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -23,10 +24,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          registry-url: "https://registry.npmjs.org"
 
-      - uses: goreleaser/goreleaser-action@v6
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish npm packages with provenance
+        if: env.NPM_TOKEN != ''
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          copy_bin() {
+            local go_os="$1" go_arch="$2" pkg="$3" bin="$4"
+            mkdir -p "npm/$pkg/bin"
+            cp "dist/ember_${go_os}_${go_arch}*/$bin" "npm/$pkg/bin/$bin"
+            chmod +x "npm/$pkg/bin/$bin" || true
+            node -e "const p=require('./npm/$pkg/package.json'); p.version='$VERSION'; require('fs').writeFileSync('./npm/$pkg/package.json', JSON.stringify(p, null, 2));"
+            (cd "npm/$pkg" && npm publish --provenance --access public)
+          }
+          copy_bin linux amd64 ember-db-linux-x64 ember
+          copy_bin linux arm64 ember-db-linux-arm64 ember
+          copy_bin darwin amd64 ember-db-darwin-x64 ember
+          copy_bin darwin arm64 ember-db-darwin-arm64 ember
+          copy_bin windows amd64_v1 ember-db-win32-x64 ember.exe
+
+          node -e "const p=require('./npm/ember-db/package.json'); p.version='$VERSION'; for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k]='$VERSION'; require('fs').writeFileSync('./npm/ember-db/package.json', JSON.stringify(p, null, 2));"
+          (cd npm/ember-db && npm publish --provenance --access public)

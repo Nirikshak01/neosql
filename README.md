@@ -1,101 +1,107 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="ember — Talk to any data. Get the right screen." width="100%" />
+  <img src="assets/banner.svg" alt="ember — Minimal Database Studio + Optional OpenUI" width="100%" />
 </p>
 
 # ember
 
-**Talk to any data. Get the right screen.**
+**One command. Any database. Clean studio + optional OpenUI.**
 
-Ember is a single static Go binary (`< 25 MB`) that connects to any database (SQLite, PostgreSQL, MySQL, MongoDB, or CSV), opens a keyboard-first web canvas powered by **OpenUI**, and turns every prompt or tapped chip into the right interface: KPI stat cards, charts, tables, live pinned dashboards, or an inline-editable grid.
-
-Built with **streaming OpenUI Lang**, custom `defineComponent` + Zod 4 components (`EditableTable`, `ConfirmChange`, `StatRow`, `QueryDetails`, `SourceBadge`), `Query()` and `Mutation()` bindings, and the Shadow DOM embed widget.
+`ember` is a single static Go binary (`< 25 MB`, installable with `npx ember-db`) that attaches to **PostgreSQL, MySQL, SQLite, MongoDB, or CSV** and launches a clean, keyboard-first database studio in your browser. Works 100% with **no LLM configured**; when you set an OpenAI-compatible model, an optional prompt bar turns natural-language questions into live **OpenUI** charts, KPIs, and diffs right inside the studio.
 
 ---
 
 ## 10-Second Quickstart
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ember-db/ember/main/install.sh | bash
-ember demo
+# Attach directly to Postgres, MySQL, SQLite, MongoDB, or CSV
+npx ember-db postgres://user:pass@localhost:5432/mydb
+
+# Or launch the zero-config seeded shop database
+npx ember-db demo
 ```
 
-Or build from source (Go 1.23+ & Node 20+, zero CGO, zero Docker):
+Install globally if you prefer:
 
 ```bash
-cd web && npm install && npm run build && npm run build:embed && cd ..
-CGO_ENABLED=0 go build -ldflags="-s -w" -o ember ./cmd/ember
-./ember demo
+npm i -g ember-db
+ember postgres://user:pass@localhost:5432/mydb
 ```
 
 ---
 
-## Architecture
+## Studio Features (Zero LLM Required)
 
+- **Explorer Tree & Paginated Grid:** Browse `source -> tables/collections` with row counts, 50-row server-side pagination, column sorting, per-column filters, global search, column types, and PK/FK badges.
+- **Safe Inline CRUD:** Edit cells, add rows, and delete rows (only on tables with a primary key; tables without one render read-only). Changes stage in a `N changes pending` bar → **Review** sheet with Before/After diff → **Apply** → **Undo** toast.
+- **Relations ER Diagram:** Auto-laid-out SVG entity-relationship diagram from `Schema()` foreign keys with pan/zoom and click-to-open. Foreign-key cells link directly to referenced rows, and a **Referenced by** panel shows child tables with counts. (For MongoDB, collections are shown with no inferred joins.)
+- **Read-Only SQL Console:** Execute guarded `SELECT` queries with history, CSV/JSON export, and one-click **Chart this**.
+- **Dashboards:** Turn any table or SQL result into Bar, Line, or Stat views with real column legends and live pinned dashboards (`~/.ember/views`).
+- **Optional OpenUI Prompt Bar:** Shown when `EMBER_BASE_URL`, `EMBER_MODEL`, and `EMBER_API_KEY` (or `--base-url` / `--model` / `--api-key-env`) are set. Streams OpenUI Lang over SSE using `StatRow`, `EditableTable`, `ConfirmChange`, `QueryDetails`, and `SourceBadge`.
+
+---
+
+## Server Mode & Remote Databases
+
+Ember binds to `127.0.0.1` by default. Database credentials never leave the terminal or reach the browser/LLM.
+
+### Option 1: SSH Tunnel (Recommended)
+```bash
+# On the remote server (binds loopback only)
+server$ npx ember-db postgres://user:pass@127.0.0.1:5432/prod --no-open
+
+# On your laptop
+laptop$ ssh -L 7777:127.0.0.1:7777 user@server
+# Open http://127.0.0.1:7777
 ```
-  Your Data                       ember (one Go binary)                Where It Shows Up
-┌──────────────┐               ┌───────────────────────────┐         ┌──────────────────┐
-│ Postgres     │               │  Agent Loop (max 8 steps) │         │ Web UI (React +  │
-│ MySQL        │◄── Guard ────►│  OpenUI prompt.txt embed  │─SSE/UI─►│ OpenUI Renderer) │
-│ SQLite / CSV │  RO tx, 1000  │  4 read/propose tools     │         ├──────────────────┤
-│ MongoDB      │  rows, 10s    │  (NO apply tool for LLM)  │         │ Shadow DOM Embed │
-└──────────────┘               └────────────┬──────────────┘         ├──────────────────┤
-                                            │ Human click only       │ CLI: ember ask   │
-                                            ▼                        ├──────────────────┤
-                                  POST /api/changes/apply            │ MCP: ember mcp   │
-                                                                     └──────────────────┘
+
+### Option 2: Direct `--host 0.0.0.0` with Mandatory Token Auth
+```bash
+server$ npx ember-db postgres://user:pass@127.0.0.1:5432/prod --host 0.0.0.0
+# Prints: url: http://127.0.0.1:7777/?token=<random-token>
+```
+When `--host` is non-loopback:
+- A `--token` is mandatory (auto-generated if omitted).
+- Requests without `?token=` or a valid `ember_session` cookie receive `401 Unauthorized`.
+- Tokens are verified with constant-time comparison (`subtle.ConstantTimeCompare`), failed attempts are rate-limited (`429`), and CORS is disabled by default.
+
+### Option 3: Docker One-Liner
+```bash
+docker run --rm -p 7777:7777 -e EMBER_API_KEY="$EMBER_API_KEY" ghcr.io/nirikshak01/ember:v0.1.0 \
+  postgres://user:pass@host.docker.internal:5432/mydb --host 0.0.0.0 --no-open
 ```
 
 ---
 
-## Security Model (LLM Never Writes)
+## Security Model
 
-1. **Tool isolation:** The LLM only sees `list_sources`, `describe`, `query`, and `propose_change`. There is **no** `apply` tool in the model's toolset (verified by snapshot test).
-2. **Read-only query guard (`internal/guard`):**
-   - Rejects multi-statement queries (`;`), comments tricks, and non-`SELECT` statements (`DROP`, `DELETE`, `UPDATE`, `INSERT`, `ALTER`, `ATTACH`, `PRAGMA`, etc.).
-   - Enforces a **1,000-row cap** and **10-second timeout**.
-   - Postgres runs inside `BEGIN READ ONLY` with `SET LOCAL statement_timeout = 10000`.
-   - SQLite read connections open with `mode=ro` and `PRAGMA query_only = ON`.
-   - MongoDB allows `find` and `aggregate` only, rejecting `$out` and `$merge`.
-3. **Human-in-the-loop writes:** `propose_change` computes a rolled-back `Preview` (before/after diff + affected row count). `POST /api/changes/apply` executes through a separate write connection only after explicit user confirmation. Unbounded `UPDATE` and `DELETE` without primary keys are refused.
-4. **Loopback by default & `--no-samples`:** Binds `127.0.0.1` by default, never sends DSNs/credentials to the LLM, and `--no-samples` hides sample rows from the model.
+1. **Read-Only Query Guard (`internal/guard`):** SQL queries pass comment/string stripping and must be a single `SELECT` (or `WITH ... SELECT`), capped at `1,000` rows and `10s`. Postgres uses `BEGIN READ ONLY` + `SET LOCAL statement_timeout = 10000`; SQLite uses `mode=ro` + `PRAGMA query_only = ON`; MongoDB allows `find`/`aggregate` only and rejects `$out`/`$merge`.
+2. **LLM Never Writes:** The agent only receives `list_sources`, `describe`, `query`, and `propose_change`. There is **no** apply tool for the model (verified in CI).
+3. **PK-Scoped Human Apply:** `UPDATE` and `DELETE` without primary keys are refused. Writes execute only after explicit human confirmation via `POST /api/changes/apply`.
 
 ---
 
-## Embed Guide
-
-Generate a scoped embed token and script tag:
+## Optional AI Configuration
 
 ```bash
-ember token create --source demo --read-only --origin https://app.example.com --ttl 30d
-ember embed --source demo --origin https://app.example.com
+export EMBER_BASE_URL=https://api.openai.com/v1
+export EMBER_MODEL=gpt-4o-mini
+export EMBER_API_KEY=sk-...
+npx ember-db postgres://user:pass@localhost:5432/shop
 ```
 
-Paste into any HTML page:
-
-```html
-<script src="https://ember.example.com/embed.js" data-token="YOUR_TOKEN" data-theme="auto"></script>
-<script>
-  Ember.setContext({ accountId: "acct_42", plan: "pro" });
-  Ember.onView(({ prompt, code }) => console.log("Rendered:", prompt));
-  // Ember.ask("Show monthly revenue trend");
-</script>
-```
-
-Iframe mode is available at `/embed?token=YOUR_TOKEN`, and React apps can import `EmberChat` from `web/src/embed/EmberChat.tsx`.
+Offline canned demo mode is isolated to `ember demo --offline`.
 
 ---
 
-## CLI Reference
+## CLI & MCP
 
-| Command | Description |
+| Command | Purpose |
 | --- | --- |
-| `ember` | First-run wizard (paste a DSN or launch demo) |
-| `ember demo` | Zero-config seeded SQLite shop database (~2,050 rows) |
-| `ember connect <dsn\|file>` | Save `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
-| `ember serve` | Start HTTP server (`--port 7777 --host 127.0.0.1 --base-url --model --api-key-env --no-samples --read-only`) |
-| `ember ask "question"` | Query from terminal (`--source --format ui\|table\|json`) |
-| `ember token create\|list\|revoke` | Manage HMAC-signed scoped embed tokens |
-| `ember embed` | Print `<script>` embed snippet |
+| `ember <database-url>` | Open studio for `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
+| `ember demo [--offline]` | Launch seeded ~2,050-row SQLite shop database |
+| `ember ask "SELECT ..." --format table\|json\|ui` | Run queries from the terminal |
+| `ember token create\|list\|revoke` | Scoped HMAC tokens for embed mode |
+| `ember embed` | Print `<script>` tag for Shadow DOM embed widget |
 | `ember mcp` | Run stdio MCP server (`list_sources`, `describe`, `query`, `propose_change`) |
 
 ---

@@ -13,6 +13,7 @@ web/.vite/
 internal/server/webdist/assets/
 internal/server/webdist/embed.js*
 Ember — OpenUI Buildathon plan and master prompt.pdf
+Ember v2 — database studio, ek npx command se.pdf
 
 # IDE & OS
 .DS_Store

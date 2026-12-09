@@ -7,6 +7,10 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, "../internal/server/webdist"),
     emptyOutDir: true,
+    sourcemap: false,
+    rollupOptions: {
+      maxParallelFileOps: 2,
+    },
   },
   server: {
     proxy: {

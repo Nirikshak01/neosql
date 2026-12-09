@@ -1,6 +1,16 @@
 package agent
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/ember-db/ember/internal/connectors"
+)
 
 func TestToolDefinitions_NoApplyTool(t *testing.T) {
 	defs := ToolDefinitions()
@@ -26,5 +36,71 @@ func TestToolDefinitions_NoApplyTool(t *testing.T) {
 		if !seen {
 			t.Fatalf("missing expected tool %q", name)
 		}
+	}
+}
+
+func TestAgent_RealOpenAICompatibleStream(t *testing.T) {
+	conn, err := connectors.NewSQLiteConnector("demo", ":memory:", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.ExecInit(context.Background(), "CREATE TABLE customers (id INT PRIMARY KEY, name TEXT); INSERT INTO customers VALUES (1, 'Aarav');")
+
+	reg := connectors.NewRegistry()
+	reg.Add(conn)
+	runner := &ToolRunner{Registry: reg, Proposals: connectors.NewProposalStore()}
+
+	step := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []Message `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+
+		if step == 0 {
+			step++
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"query\",\"arguments\":\"{\\\"source\\\":\\\"demo\\\",\\\"statement\\\":\\\"SELECT name FROM customers\\\"}\"}}]}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+
+		// Verify tool result reached the second turn
+		hasToolResult := false
+		for _, m := range body.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "Aarav") {
+				hasToolResult = true
+			}
+		}
+		if !hasToolResult {
+			http.Error(w, "missing tool result", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"root = Stack([tbl])\\ntbl = Table([Col(\\\"name\\\", [\\\"Aarav\\\"])])\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer mockLLM.Close()
+
+	ag := NewAgent(runner, LLMConfig{
+		BaseURL: mockLLM.URL,
+		Model:   "test-model",
+		APIKey:  "sk-test",
+	})
+
+	var streamed strings.Builder
+	out, err := ag.Run(context.Background(), "demo", "List customers", nil, nil, func(ev StreamEvent) {
+		if ev.Type == "token" {
+			streamed.WriteString(ev.Content)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Agent.Run failed: %v", err)
+	}
+	if !strings.Contains(out, "Aarav") || !strings.Contains(streamed.String(), "Table") {
+		t.Fatalf("unexpected OpenUI output: %q", out)
 	}
 }

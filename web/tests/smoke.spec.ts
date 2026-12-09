@@ -1,37 +1,40 @@
 import { test, expect } from "@playwright/test";
 
-test("demo -> tap chip -> table renders -> pin -> edit cell -> confirm -> applied", async ({ page }) => {
+test("studio core: tables tree -> grid -> edit -> diff -> apply -> relations -> sql -> chart", async ({ page }) => {
   await page.goto("/");
 
-  // Empty state shows connected source and chips
-  await expect(page.getByText("Talk to demo.")).toBeVisible();
-  const ordersChip = page.getByRole("button", { name: /Recent orders/i });
-  await expect(ordersChip).toBeVisible();
+  // Sidebar tree shows demo source and tables with row counts
+  await expect(page.getByRole("button", { name: /customers/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("button", { name: /orders/i })).toBeVisible();
 
-  // Tap chip -> table renders
-  await ordersChip.click();
-  await expect(page.locator("table")).toBeVisible({ timeout: 10_000 });
+  // Click customers table -> paginated grid renders
+  await page.getByRole("button", { name: /customers/i }).click();
+  const firstEmailCell = page.locator(".ember-table tbody tr:first-child td:nth-child(3)");
+  await expect(firstEmailCell).toBeVisible();
 
-  // Pin view -> appears in left rail
-  await page.getByRole("button", { name: "Pin" }).click();
-  await expect(page.getByText("Pinned to dashboard")).toBeVisible();
+  // Edit a cell -> sticky pending bar -> Review & Apply -> ConfirmChange diff -> Apply
+  await firstEmailCell.click();
+  const input = page.locator(".ember-cell-input");
+  await input.fill("studio-edit@example.com");
+  await input.press("Enter");
 
-  // Switch to Edit customers chip / Edit data
-  await page.getByRole("button", { name: /Edit data/i }).click();
-  const firstEditableCell = page.locator(".ember-table tbody tr:first-child td:nth-child(3)");
-  await expect(firstEditableCell).toBeVisible({ timeout: 10_000 });
-  await firstEditableCell.click();
-
-  const cellInput = page.locator(".ember-cell-input");
-  await cellInput.fill("updated@example.com");
-  await cellInput.press("Enter");
-
-  // Sticky pending bar -> Review & Apply -> ConfirmChange sheet -> Apply
-  await expect(page.getByText(/change.*pending/i)).toBeVisible();
+  await expect(page.getByText(/1 change pending/i)).toBeVisible();
   await page.getByRole("button", { name: /Review & Apply/i }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: /^Apply$/i }).click();
-
-  // Applied toast visible
   await expect(page.getByText(/Applied 1 change/i)).toBeVisible();
+
+  // Relations tab -> ER diagram SVG renders with foreign key lines
+  await page.getByRole("tab", { name: /Relations/i }).click();
+  await expect(page.locator(".ember-er-svg")).toBeVisible();
+  await expect(page.locator(".ember-er-edge")).not.toHaveCount(0);
+
+  // SQL tab -> runs read-only SELECT
+  await page.getByRole("tab", { name: /SQL/i }).click();
+  await page.getByRole("button", { name: /Run/i }).click();
+  await expect(page.locator(".ember-table tbody tr").first()).toBeVisible();
+
+  // Chart this -> renders bar chart with real column name legend
+  await page.getByRole("button", { name: /Chart this/i }).click();
+  await expect(page.locator(".ember-chart-card")).toBeVisible();
 });

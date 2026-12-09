@@ -1,0 +1,32 @@
+{
+  "name": "ember-db",
+  "version": "0.1.0",
+  "description": "Minimal database studio + optional OpenUI assistant for Postgres, MySQL, SQLite, MongoDB, and CSV.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nirikshak01/ember.git"
+  },
+  "bin": {
+    "ember": "bin/ember.js",
+    "ember-db": "bin/ember.js"
+  },
+  "files": [
+    "bin/ember.js",
+    "install.js",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node install.js"
+  },
+  "optionalDependencies": {
+    "ember-db-linux-x64": "0.1.0",
+    "ember-db-linux-arm64": "0.1.0",
+    "ember-db-darwin-x64": "0.1.0",
+    "ember-db-darwin-arm64": "0.1.0",
+    "ember-db-win32-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

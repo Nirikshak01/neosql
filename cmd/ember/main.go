@@ -3,9 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -24,6 +27,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var version = "0.1.0"
+
 type SavedSource struct {
 	Name     string `json:"name"`
 	DSN      string `json:"dsn"`
@@ -33,26 +38,31 @@ type SavedSource struct {
 var (
 	flagHost      string
 	flagPort      int
+	flagToken     string
 	flagBaseURL   string
 	flagModel     string
 	flagAPIKeyEnv string
 	flagNoSamples bool
 	flagReadOnly  bool
 	flagNoOpen    bool
+	flagOffline   bool
 )
 
 func main() {
 	rootCmd := &cobra.Command{
-		Use:   "ember",
-		Short: "Talk to any data. Get the right screen.",
-		Long:  "Ember turns any database into live charts, tables, dashboards, and editable grids powered by OpenUI.",
-		RunE:  runRootWizard,
+		Use:     "ember [database-url]",
+		Version: version,
+		Short:   "Talk to any data. Get the right screen.",
+		Long:    "Ember is a clean, minimal database studio for Postgres, MySQL, SQLite, MongoDB, and CSV with an optional OpenUI AI bar.",
+		Args:    cobra.MaximumNArgs(1),
+		RunE:    runRoot,
 	}
 
 	rootCmd.PersistentFlags().StringVar(&flagHost, "host", "127.0.0.1", "Host interface to bind")
 	rootCmd.PersistentFlags().IntVar(&flagPort, "port", 7777, "HTTP port")
-	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", "https://api.openai.com/v1", "OpenAI-compatible API base URL")
-	rootCmd.PersistentFlags().StringVar(&flagModel, "model", "gpt-4o-mini", "Model ID")
+	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "Access token (mandatory when --host is not loopback)")
+	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("EMBER_BASE_URL", "https://api.openai.com/v1"), "OpenAI-compatible API base URL")
+	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("EMBER_MODEL", "gpt-4o-mini"), "Model ID")
 	rootCmd.PersistentFlags().StringVar(&flagAPIKeyEnv, "api-key-env", "OPENAI_API_KEY", "Environment variable holding the LLM API key")
 	rootCmd.PersistentFlags().BoolVar(&flagNoSamples, "no-samples", false, "Do not send sample rows to the LLM")
 	rootCmd.PersistentFlags().BoolVar(&flagReadOnly, "read-only", false, "Disable all write/apply operations globally")
@@ -63,6 +73,7 @@ func main() {
 		Short: "Launch Ember with a seeded SQLite shop database (zero config)",
 		RunE:  runDemo,
 	}
+	demoCmd.Flags().BoolVar(&flagOffline, "offline", false, "Enable offline demo AI mode (no LLM key required)")
 
 	var connName string
 	var connRO bool
@@ -140,22 +151,67 @@ func main() {
 	}
 }
 
-func runRootWizard(cmd *cobra.Command, args []string) error {
+func envOrDefault(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func runRoot(cmd *cobra.Command, args []string) error {
+	ctx := cmd.Context()
+	if len(args) == 1 {
+		dsn := args[0]
+		name := deriveSourceName(dsn)
+		conn, err := connectors.Open(ctx, name, dsn, flagReadOnly)
+		if err != nil {
+			return err
+		}
+		reg := connectors.NewRegistry()
+		reg.Add(conn)
+		defer reg.CloseAll()
+
+		dataDir, err := server.EmberDataDir()
+		if err != nil {
+			return err
+		}
+		return startHTTPServer(ctx, reg, dataDir, conn.Engine(), name)
+	}
+
 	sources, _ := loadSavedSources()
 	if len(sources) == 0 {
-		fmt.Println("Welcome to ember — Talk to any data. Get the right screen.")
-		fmt.Print("Paste a database DSN / CSV path (or press Enter for zero-config demo): ")
+		fmt.Println("Welcome to ember — Database Studio + OpenUI.")
+		fmt.Print("Paste a database URL / CSV path (or press Enter for zero-config demo): ")
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
 		line = strings.TrimSpace(line)
 		if line == "" {
 			return runDemo(cmd, args)
 		}
-		if err := runConnect(cmd.Context(), line, "", flagReadOnly); err != nil {
-			return err
-		}
+		return runRoot(cmd, []string{line})
 	}
 	return runServe(cmd, args)
+}
+
+func deriveSourceName(dsnOrFile string) string {
+	if u, err := url.Parse(dsnOrFile); err == nil && u.Scheme != "" {
+		db := strings.Trim(u.Path, "/")
+		if db != "" {
+			return filepath.Base(db)
+		}
+		if u.Host != "" {
+			return u.Host
+		}
+	}
+	base := filepath.Base(dsnOrFile)
+	if idx := strings.Index(base, "?"); idx != -1 {
+		base = base[:idx]
+	}
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	if name == "" || strings.Contains(name, ":") {
+		return "primary"
+	}
+	return name
 }
 
 func runDemo(cmd *cobra.Command, args []string) error {
@@ -183,19 +239,12 @@ func runDemo(cmd *cobra.Command, args []string) error {
 		}
 	}
 	reg.Add(conn)
-	return startHTTPServer(ctx, reg, dataDir)
+	return startHTTPServer(ctx, reg, dataDir, "sqlite", "demo")
 }
 
 func runConnect(ctx context.Context, dsnOrFile, name string, readOnly bool) error {
 	if name == "" {
-		base := filepath.Base(dsnOrFile)
-		if idx := strings.Index(base, "?"); idx != -1 {
-			base = base[:idx]
-		}
-		name = strings.TrimSuffix(base, filepath.Ext(base))
-		if name == "" || strings.Contains(name, ":") {
-			name = "primary"
-		}
+		name = deriveSourceName(dsnOrFile)
 	}
 
 	conn, err := connectors.Open(ctx, name, dsnOrFile, readOnly)
@@ -231,10 +280,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	defer reg.CloseAll()
 
-	if len(reg.List()) == 0 {
-		return fmt.Errorf("no sources connected; run `ember demo` or `ember connect <dsn>`")
+	list := reg.List()
+	if len(list) == 0 {
+		return fmt.Errorf("no sources connected; run `ember <database-url>` or `ember demo`")
 	}
-	return startHTTPServer(ctx, reg, dataDir)
+	return startHTTPServer(ctx, reg, dataDir, list[0].Engine, list[0].Name)
 }
 
 func openConfiguredRegistry(ctx context.Context) (*connectors.Registry, error) {
@@ -251,9 +301,17 @@ func openConfiguredRegistry(ctx context.Context) (*connectors.Registry, error) {
 	return reg, nil
 }
 
-func startHTTPServer(ctx context.Context, reg *connectors.Registry, dataDir string) error {
-	if flagHost != "127.0.0.1" && flagHost != "localhost" && flagHost != "::1" {
-		fmt.Fprintln(os.Stderr, "WARNING: Ember is bound to a non-loopback address without global auth. Use scoped embed tokens or a reverse proxy.")
+func isLoopbackHost(h string) bool {
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func startHTTPServer(ctx context.Context, reg *connectors.Registry, dataDir, engine, dbName string) error {
+	loopback := isLoopbackHost(flagHost)
+	srvToken := flagToken
+	if !loopback && srvToken == "" {
+		b := make([]byte, 24)
+		_, _ = rand.Read(b)
+		srvToken = hex.EncodeToString(b)
 	}
 
 	ts, err := server.NewTokenStore(dataDir)
@@ -271,20 +329,44 @@ func startHTTPServer(ctx context.Context, reg *connectors.Registry, dataDir stri
 		BaseURL:   flagBaseURL,
 		Model:     flagModel,
 		APIKeyEnv: flagAPIKeyEnv,
+		Offline:   flagOffline,
 	})
 	srv := server.NewServer(reg, ag, ts, vs, flagReadOnly)
 	srv.Proposals = proposals
+	srv.ServerToken = srvToken
+	srv.AllowCORS = loopback
 
 	addr := fmt.Sprintf("%s:%d", flagHost, flagPort)
-	url := fmt.Sprintf("http://%s", addr)
+	displayHost := flagHost
+	if displayHost == "0.0.0.0" {
+		displayHost = "127.0.0.1"
+	}
+	accessURL := fmt.Sprintf("http://%s:%d", displayHost, flagPort)
+	if srvToken != "" {
+		accessURL += "/?token=" + srvToken
+	}
+
+	aiStatus := "off (studio mode)"
+	if ag.Config.IsConfigured() {
+		aiStatus = fmt.Sprintf("on (%s)", ag.Config.Model)
+	} else if flagOffline {
+		aiStatus = "offline demo"
+	}
+
+	fmt.Printf("ember v%s ready\n", version)
+	fmt.Printf("  engine:    %s\n", engine)
+	fmt.Printf("  database:  %s\n", dbName)
+	fmt.Printf("  url:       %s\n", accessURL)
+	fmt.Printf("  ai:        %s\n", aiStatus)
+	fmt.Printf("  read-only: %v\n", flagReadOnly)
+
 	httpSrv := &http.Server{
 		Addr:    addr,
 		Handler: srv.Handler(),
 	}
 
-	fmt.Printf("ember listening on %s\n", url)
-	if !flagNoOpen {
-		go openBrowser(url)
+	if !flagNoOpen && loopback {
+		go openBrowser(accessURL)
 	}
 
 	errCh := make(chan error, 1)
@@ -315,7 +397,6 @@ func runAsk(ctx context.Context, question, source, format string) error {
 	}
 	defer reg.CloseAll()
 
-	// Fallback to demo DB if no configured sources
 	if len(reg.List()) == 0 {
 		conn, err := connectors.NewSQLiteConnector("demo", ":memory:", true)
 		if err != nil {
@@ -331,7 +412,6 @@ func runAsk(ctx context.Context, question, source, format string) error {
 	}
 
 	if format == "json" || format == "table" {
-		// If question looks like a SELECT, run directly; otherwise invoke agent
 		conn, err := reg.Get(source)
 		if err != nil {
 			return err
@@ -351,6 +431,7 @@ func runAsk(ctx context.Context, question, source, format string) error {
 		BaseURL:   flagBaseURL,
 		Model:     flagModel,
 		APIKeyEnv: flagAPIKeyEnv,
+		Offline:   flagOffline,
 	})
 
 	out, err := ag.Run(ctx, source, question, nil, nil, func(ev agent.StreamEvent) {

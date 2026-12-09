@@ -5,33 +5,30 @@ import {
   Command,
   Copy,
   Database,
+  GitFork,
   Moon,
-  Pencil,
   RefreshCw,
   Send,
   Settings,
   Sparkles,
   Sun,
+  Table2,
+  Terminal,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
 import { emberBridge, type PendingEditEvent } from "../library/bridge";
+import { ChartPanel } from "./ChartPanel";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { SQLConsole } from "./SQLConsole";
+import { TableStudio } from "./TableStudio";
+import type { ChartDataset, PinnedView, SchemaInfo, SourceSummary } from "./types";
 
 const ResultRenderer = lazy(() => import("./ResultRenderer"));
+const ERDiagram = lazy(() => import("./ERDiagram"));
 
-type SourceSummary = { name: string; engine: string; read_only: boolean };
-type Chip = { label: string; prompt: string; kind: string };
-type PinnedView = {
-  id: string;
-  title: string;
-  source: string;
-  prompt: string;
-  code: string;
-  updated_at: string;
-};
-type HistoryEntry = { id: string; source: string; prompt: string; code: string };
+type StudioTab = "table" | "relations" | "sql" | "chart" | "ai";
 
 export function EmberLogo({ size = 24 }: { size?: number }) {
   return (
@@ -57,16 +54,25 @@ export function App({ embedToken }: { embedToken?: string }) {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [sources, setSources] = useState<SourceSummary[]>([]);
   const [activeSource, setActiveSource] = useState<string>("");
-  const [chips, setChips] = useState<Chip[]>([]);
-  const [pinnedViews, setPinnedViews] = useState<PinnedView[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [schema, setSchema] = useState<SchemaInfo | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState(false);
 
+  const [tab, setTab] = useState<StudioTab>("table");
+  const [activeTable, setActiveTable] = useState<string>("");
+  const [tableFilter, setTableFilter] = useState<{ col: string; val: string } | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const [pinnedViews, setPinnedViews] = useState<PinnedView[]>([]);
+  const [chartDataset, setChartDataset] = useState<ChartDataset | null>(null);
+
+  // AI state (optional)
   const [prompt, setPrompt] = useState("");
   const [currentPrompt, setCurrentPrompt] = useState("");
   const [responseCode, setResponseCode] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
+  // Pending edits & confirm sheet
   const [pendingEdits, setPendingEdits] = useState<PendingEditEvent | null>(null);
   const [confirmSheet, setConfirmSheet] = useState<{
     changeId: string;
@@ -88,6 +94,8 @@ export function App({ embedToken }: { embedToken?: string }) {
     model: "gpt-4o-mini",
     api_key: "",
     has_key: false,
+    ai_enabled: false,
+    offline_demo: false,
     read_only: false,
   });
 
@@ -103,7 +111,6 @@ export function App({ embedToken }: { embedToken?: string }) {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  // Initial load: sources, views, settings
   useEffect(() => {
     fetch("/api/sources", { headers: authHeaders() })
       .then((r) => r.json())
@@ -125,24 +132,51 @@ export function App({ embedToken }: { embedToken?: string }) {
       .catch(() => {});
   }, [authHeaders]);
 
-  // Load schema chips whenever activeSource changes
-  useEffect(() => {
-    if (!activeSource) return;
-    fetch(`/api/sources/${encodeURIComponent(activeSource)}/chips`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((d) => setChips(d.chips || []))
-      .catch(() => setChips([]));
-  }, [activeSource, authHeaders]);
+  const loadSchema = useCallback(
+    async (src: string) => {
+      if (!src) return;
+      setSchemaLoading(true);
+      try {
+        const res = await fetch(`/api/sources/${encodeURIComponent(src)}/schema`, {
+          headers: authHeaders(),
+        });
+        if (!res.ok) throw new Error("Failed to load schema");
+        const s: SchemaInfo = await res.json();
+        setSchema(s);
+        if (s.tables.length > 0) {
+          setActiveTable((prev) =>
+            s.tables.some((t) => t.name === prev) ? prev : s.tables[0].name
+          );
+        } else {
+          setActiveTable("");
+        }
+      } catch {
+        setSchema(null);
+      } finally {
+        setSchemaLoading(false);
+      }
+    },
+    [authHeaders]
+  );
 
-  // Keyboard shortcuts: Cmd/Ctrl+K, /, Esc
+  useEffect(() => {
+    if (activeSource) void loadSchema(activeSource);
+  }, [activeSource, loadSchema]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
-        e.preventDefault();
-        promptRef.current?.focus();
+      } else if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        if (settings.ai_enabled || settings.offline_demo) {
+          e.preventDefault();
+          promptRef.current?.focus();
+        }
       } else if (e.key === "Escape") {
         setPaletteOpen(false);
         setSettingsOpen(false);
@@ -151,12 +185,13 @@ export function App({ embedToken }: { embedToken?: string }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [settings.ai_enabled, settings.offline_demo]);
 
   const runPrompt = useCallback(
     async (text: string) => {
       const q = text.trim();
       if (!q || !activeSource) return;
+      setTab("ai");
       setCurrentPrompt(q);
       setPrompt("");
       setResponseCode("");
@@ -205,16 +240,8 @@ export function App({ embedToken }: { embedToken?: string }) {
                 }
                 setStatusNote(null);
               }
-            } catch {
-              // ignore partial JSON line
-            }
+            } catch {}
           }
-        }
-        if (full) {
-          setHistory((h) => [
-            { id: String(Date.now()), source: activeSource, prompt: q, code: full },
-            ...h.slice(0, 19),
-          ]);
         }
       } catch (err) {
         setStatusNote(err instanceof Error ? err.message : String(err));
@@ -225,7 +252,6 @@ export function App({ embedToken }: { embedToken?: string }) {
     [activeSource, authHeaders]
   );
 
-  // Wire EditableTable & ConfirmChange bridge
   useEffect(() => {
     emberBridge.onPendingEdits = (ev) => {
       setPendingEdits(ev.changes.length > 0 ? ev : null);
@@ -243,12 +269,11 @@ export function App({ embedToken }: { embedToken?: string }) {
         undoSource: data.source || activeSource,
         undoChanges: data.undo_changes,
       });
-      if (currentPrompt) void runPrompt(currentPrompt);
+      setRefreshTick((t) => t + 1);
+      void loadSchema(activeSource);
     };
-    emberBridge.onCancelChange = () => {
-      setConfirmSheet(null);
-    };
-  }, [activeSource, authHeaders, currentPrompt, runPrompt]);
+    emberBridge.onCancelChange = () => setConfirmSheet(null);
+  }, [activeSource, authHeaders, loadSchema]);
 
   const handleReviewPending = async () => {
     if (!pendingEdits || pendingEdits.changes.length === 0) return;
@@ -291,7 +316,8 @@ export function App({ embedToken }: { embedToken?: string }) {
       undoSource: data.source || activeSource,
       undoChanges: data.undo_changes,
     });
-    if (currentPrompt) void runPrompt(currentPrompt);
+    setRefreshTick((t) => t + 1);
+    void loadSchema(activeSource);
   };
 
   const handleUndo = async () => {
@@ -310,33 +336,46 @@ export function App({ embedToken }: { embedToken?: string }) {
     });
     if (appRes.ok) {
       setToast({ message: "Change undone" });
-      if (currentPrompt) void runPrompt(currentPrompt);
+      setRefreshTick((t) => t + 1);
+      void loadSchema(activeSource);
     }
   };
 
-  const handlePin = async () => {
-    if (!responseCode || !currentPrompt) return;
+  const handlePinView = async (title: string, code: string, promptLabel = title) => {
     const res = await fetch("/api/views", {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({
-        title: currentPrompt.slice(0, 48),
+        title: title.slice(0, 48),
         source: activeSource,
-        prompt: currentPrompt,
-        code: responseCode,
+        prompt: promptLabel,
+        code,
       }),
     });
     if (res.ok) {
       const saved = await res.json();
       setPinnedViews((prev) => [saved, ...prev.filter((v) => v.id !== saved.id)]);
-      setToast({ message: "Pinned to dashboard" });
+      setToast({ message: "Pinned to dashboards" });
     }
   };
 
-  const handleCopyOpenUI = () => {
-    if (!responseCode) return;
-    void navigator.clipboard.writeText(responseCode);
-    setToast({ message: "Copied OpenUI Lang" });
+  const saveSettings = async () => {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        base_url: settings.base_url,
+        model: settings.model,
+        api_key: settings.api_key || undefined,
+        read_only: settings.read_only,
+      }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      setSettings((s) => ({ ...s, ...d, api_key: "" }));
+      setSettingsOpen(false);
+      setToast({ message: "Settings saved" });
+    }
   };
 
   const toolProvider = {
@@ -360,41 +399,16 @@ export function App({ embedToken }: { embedToken?: string }) {
     },
   };
 
-  const saveSettings = async () => {
-    const res = await fetch("/api/settings", {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({
-        base_url: settings.base_url,
-        model: settings.model,
-        api_key: settings.api_key || undefined,
-        read_only: settings.read_only,
-      }),
-    });
-    if (res.ok) {
-      const d = await res.json();
-      setSettings((s) => ({ ...s, ...d, api_key: "" }));
-      setSettingsOpen(false);
-      setToast({ message: "Settings saved" });
-    }
-  };
+  const aiAvailable = settings.ai_enabled || settings.offline_demo;
 
   return (
     <>
       <div className="ember-shell">
-        {/* Left Rail */}
-        <aside className="ember-rail" aria-label="Navigation">
+        {/* Left Studio Rail: Source -> Tables tree + Pinned Dashboards */}
+        <aside className="ember-rail" aria-label="Database Explorer">
           <div className="ember-brand">
-            <div
-              className="ember-brand-left"
-              onClick={() => {
-                setResponseCode(null);
-                setCurrentPrompt("");
-              }}
-              role="button"
-              tabIndex={0}
-            >
-              <EmberLogo size={26} />
+            <div className="ember-brand-left">
+              <EmberLogo size={24} />
               <span className="ember-wordmark">ember</span>
             </div>
             <button
@@ -411,25 +425,54 @@ export function App({ embedToken }: { embedToken?: string }) {
           <div className="ember-rail-section">
             <div className="ember-rail-title">Sources</div>
             {sources.map((src) => (
-              <button
-                key={src.name}
-                type="button"
-                className={`ember-rail-item ${activeSource === src.name ? "ember-rail-item--active" : ""}`}
-                onClick={() => setActiveSource(src.name)}
-              >
-                <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Database size={14} /> {src.name}
-                </span>
-                <span className="ember-rail-item-sub">{src.engine}</span>
-              </button>
+              <div key={src.name}>
+                <button
+                  type="button"
+                  className={`ember-rail-item ${activeSource === src.name ? "ember-rail-item--active" : ""}`}
+                  style={{ width: "100%" }}
+                  onClick={() => setActiveSource(src.name)}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Database size={14} /> {src.name}
+                  </span>
+                  <span className="ember-rail-item-sub">{src.engine}</span>
+                </button>
+
+                {activeSource === src.name && schema && (
+                  <div className="ember-tree-children">
+                    {schema.tables.map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        className={`ember-tree-table ${
+                          tab === "table" && activeTable === t.name ? "ember-tree-table--active" : ""
+                        }`}
+                        onClick={() => {
+                          setActiveTable(t.name);
+                          setTableFilter(null);
+                          setTab("table");
+                        }}
+                      >
+                        <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
+                          <Table2 size={12} />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {t.name}
+                          </span>
+                        </span>
+                        <span className="ember-rail-item-sub">{t.row_count.toLocaleString()}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
           </div>
 
           <div className="ember-rail-section">
-            <div className="ember-rail-title">Pinned Views</div>
+            <div className="ember-rail-title">Dashboards</div>
             {pinnedViews.length === 0 && (
               <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-muted)" }}>
-                Pin any answer to keep it live
+                Pin any chart or AI view
               </div>
             )}
             {pinnedViews.map((v) => (
@@ -452,6 +495,7 @@ export function App({ embedToken }: { embedToken?: string }) {
                     setActiveSource(v.source);
                     setCurrentPrompt(v.prompt);
                     setResponseCode(v.code);
+                    setTab("ai");
                   }}
                 >
                   {v.title}
@@ -474,32 +518,10 @@ export function App({ embedToken }: { embedToken?: string }) {
             ))}
           </div>
 
-          {history.length > 0 && (
-            <div className="ember-rail-section">
-              <div className="ember-rail-title">Recent</div>
-              {history.slice(0, 6).map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  className="ember-rail-item"
-                  onClick={() => {
-                    setActiveSource(h.source);
-                    setCurrentPrompt(h.prompt);
-                    setResponseCode(h.code);
-                  }}
-                >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {h.prompt}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
           <div className="ember-rail-footer">
             <button type="button" className="ember-rail-item" onClick={() => setPaletteOpen(true)}>
               <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Command size={14} /> Command palette
+                <Command size={14} /> Quick jump
               </span>
               <span className="ember-rail-item-sub">⌘K</span>
             </button>
@@ -511,87 +533,175 @@ export function App({ embedToken }: { embedToken?: string }) {
           </div>
         </aside>
 
-        {/* Main Canvas */}
+        {/* Main Studio Workspace */}
         <main className="ember-main">
           <header className="ember-topbar">
-            <div className="ember-topbar-left">
-              <span style={{ color: "var(--text-muted)" }}>Source:</span>
-              <strong>{activeSource || "none"}</strong>
-              {currentPrompt && (
+            <div className="ember-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "table"}
+                className={`ember-tab ${tab === "table" ? "ember-tab--active" : ""}`}
+                onClick={() => setTab("table")}
+              >
+                <Table2 size={14} /> Table
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "relations"}
+                className={`ember-tab ${tab === "relations" ? "ember-tab--active" : ""}`}
+                onClick={() => setTab("relations")}
+              >
+                <GitFork size={14} /> Relations
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "sql"}
+                className={`ember-tab ${tab === "sql" ? "ember-tab--active" : ""}`}
+                onClick={() => setTab("sql")}
+              >
+                <Terminal size={14} /> SQL
+              </button>
+              {chartDataset && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "chart"}
+                  className={`ember-tab ${tab === "chart" ? "ember-tab--active" : ""}`}
+                  onClick={() => setTab("chart")}
+                >
+                  Chart
+                </button>
+              )}
+              {responseCode !== null && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "ai"}
+                  className={`ember-tab ${tab === "ai" ? "ember-tab--active" : ""}`}
+                  onClick={() => setTab("ai")}
+                >
+                  <Sparkles size={14} /> AI View
+                </button>
+              )}
+            </div>
+
+            <div className="ember-topbar-actions">
+              {tab === "ai" && responseCode && (
                 <>
-                  <span style={{ color: "var(--border)" }}>/</span>
-                  <span style={{ color: "var(--text-muted)" }}>{currentPrompt}</span>
+                  <button
+                    type="button"
+                    className="ember-btn-secondary"
+                    onClick={() => void handlePinView(currentPrompt || "AI View", responseCode)}
+                  >
+                    <Bookmark size={13} /> Pin
+                  </button>
+                  <button
+                    type="button"
+                    className="ember-btn-secondary"
+                    onClick={() => currentPrompt && void runPrompt(currentPrompt)}
+                  >
+                    <RefreshCw size={13} /> Refresh
+                  </button>
+                  <button
+                    type="button"
+                    className="ember-btn-secondary"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(responseCode);
+                      setToast({ message: "Copied OpenUI Lang" });
+                    }}
+                  >
+                    <Copy size={13} /> Copy OpenUI
+                  </button>
                 </>
               )}
             </div>
-            {responseCode !== null && (
-              <div className="ember-topbar-actions">
-                <button type="button" className="ember-btn-secondary" onClick={handlePin}>
-                  <Bookmark size={13} /> Pin
-                </button>
-                <button
-                  type="button"
-                  className="ember-btn-secondary"
-                  onClick={() => currentPrompt && runPrompt(currentPrompt)}
-                >
-                  <RefreshCw size={13} /> Refresh
-                </button>
-                <button type="button" className="ember-btn-secondary" onClick={handleCopyOpenUI}>
-                  <Copy size={13} /> Copy OpenUI
-                </button>
-                <button
-                  type="button"
-                  className="ember-btn-secondary"
-                  onClick={() => runPrompt("Open in an editable table")}
-                >
-                  <Pencil size={13} /> Edit data
-                </button>
-              </div>
-            )}
           </header>
 
           <div className="ember-canvas">
-            {responseCode === null ? (
-              <div className="ember-empty">
-                <div style={{ display: "inline-flex" }}>
-                  <EmberLogo size={48} />
+            <div className="ember-canvas-inner">
+              {tab === "table" && activeSource && activeTable && (
+                <TableStudio
+                  source={activeSource}
+                  table={activeTable}
+                  initialFilter={tableFilter}
+                  authHeaders={authHeaders}
+                  onPendingEdits={setPendingEdits}
+                  onJumpToRow={(targetTable, col, val) => {
+                    setActiveTable(targetTable);
+                    setTableFilter(val ? { col, val } : null);
+                    setTab("table");
+                  }}
+                  onChartThis={(ds) => {
+                    setChartDataset(ds);
+                    setTab("chart");
+                  }}
+                  refreshTick={refreshTick}
+                />
+              )}
+
+              {tab === "table" && !activeTable && !schemaLoading && (
+                <div className="ember-empty">
+                  <h1>{activeSource || "No source"}</h1>
+                  <p>Select a table from the left sidebar or open the SQL tab.</p>
                 </div>
-                <h1>Talk to {activeSource || "your data"}.</h1>
-                <p>Get the right screen — chart, KPI, table, or editable grid.</p>
-                <div className="ember-chips">
-                  {chips.map((c) => (
-                    <button
-                      key={c.label}
-                      type="button"
-                      className="ember-chip"
-                      onClick={() => runPrompt(c.prompt)}
-                    >
-                      <Sparkles size={14} color="#FF5A1F" />
-                      {c.label}
-                    </button>
-                  ))}
+              )}
+
+              {tab === "relations" && (
+                <Suspense fallback={<div className="ember-skeleton" />}>
+                  <ERDiagram
+                    schema={schema}
+                    loading={schemaLoading}
+                    onSelectTable={(t) => {
+                      setActiveTable(t);
+                      setTableFilter(null);
+                      setTab("table");
+                    }}
+                  />
+                </Suspense>
+              )}
+
+              {tab === "sql" && activeSource && (
+                <SQLConsole
+                  source={activeSource}
+                  authHeaders={authHeaders}
+                  onChartThis={(ds) => {
+                    setChartDataset(ds);
+                    setTab("chart");
+                  }}
+                />
+              )}
+
+              {tab === "chart" && chartDataset && (
+                <ChartPanel
+                  dataset={chartDataset}
+                  onPin={(title, code) => void handlePinView(title, code, title)}
+                />
+              )}
+
+              {tab === "ai" && responseCode !== null && (
+                <div>
+                  {statusNote && (
+                    <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>
+                      {statusNote}
+                    </div>
+                  )}
+                  {isStreaming && !responseCode && <div className="ember-skeleton" />}
+                  <ErrorBoundary onRegenerate={() => currentPrompt && void runPrompt(currentPrompt)}>
+                    <Suspense fallback={<div className="ember-skeleton" />}>
+                      <ResultRenderer
+                        theme={theme}
+                        response={responseCode}
+                        isStreaming={isStreaming}
+                        toolProvider={toolProvider}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
-              </div>
-            ) : (
-              <div className="ember-canvas-inner">
-                {statusNote && (
-                  <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 12 }}>
-                    {statusNote}
-                  </div>
-                )}
-                {isStreaming && !responseCode && <div className="ember-skeleton" />}
-                <ErrorBoundary onRegenerate={() => currentPrompt && runPrompt(currentPrompt)}>
-                  <Suspense fallback={<div className="ember-skeleton" />}>
-                    <ResultRenderer
-                      theme={theme}
-                      response={responseCode}
-                      isStreaming={isStreaming}
-                      toolProvider={toolProvider}
-                    />
-                  </Suspense>
-                </ErrorBoundary>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* Pending Edit Bar */}
@@ -614,36 +724,51 @@ export function App({ embedToken }: { embedToken?: string }) {
             </div>
           )}
 
-          {/* Bottom Prompt Bar */}
+          {/* Optional AI Prompt Bar OR 1-line hint */}
           <div className="ember-prompt-dock">
-            <form
-              className="ember-prompt-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runPrompt(prompt);
-              }}
-            >
-              <input
-                ref={promptRef}
-                className="ember-prompt-input"
-                placeholder={`Ask ${activeSource || "database"} anything… (press / to focus)`}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                disabled={isStreaming}
-              />
-              <button
-                type="submit"
-                className="ember-btn-primary"
-                disabled={isStreaming || !prompt.trim()}
+            {aiAvailable ? (
+              <form
+                className="ember-prompt-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runPrompt(prompt);
+                }}
               >
-                <Send size={14} /> Run
-              </button>
-            </form>
+                {settings.offline_demo && !settings.ai_enabled && (
+                  <span className="ember-pill ember-pill--warn">Offline Demo</span>
+                )}
+                <input
+                  ref={promptRef}
+                  className="ember-prompt-input"
+                  placeholder={`Ask ${activeSource || "database"} with AI… (/ to focus)`}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  disabled={isStreaming}
+                />
+                <button
+                  type="submit"
+                  className="ember-btn-primary"
+                  disabled={isStreaming || !prompt.trim()}
+                >
+                  <Send size={14} /> Run
+                </button>
+              </form>
+            ) : (
+              <div className="ember-ai-hint">
+                <span>
+                  AI prompt bar off — set <code>EMBER_API_KEY</code>, <code>EMBER_BASE_URL</code> &amp;{" "}
+                  <code>EMBER_MODEL</code> (or configure in Settings) to enable natural-language UI.
+                </span>
+                <button type="button" className="ember-btn-secondary" onClick={() => setSettingsOpen(true)}>
+                  Configure AI
+                </button>
+              </div>
+            )}
           </div>
         </main>
       </div>
 
-      {/* ConfirmChange Sheet */}
+      {/* ConfirmChange Diff Sheet */}
       {confirmSheet && (
         <div className="ember-backdrop" onClick={() => setConfirmSheet(null)}>
           <div className="ember-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
@@ -715,7 +840,7 @@ export function App({ embedToken }: { embedToken?: string }) {
               />
             </div>
             <div className="ember-field">
-              <label>API Key {settings.has_key ? "(configured)" : "(optional for demo)"}</label>
+              <label>API Key {settings.has_key ? "(configured)" : "(optional)"}</label>
               <input
                 type="password"
                 placeholder="sk-..."
@@ -745,26 +870,34 @@ export function App({ embedToken }: { embedToken?: string }) {
             <input
               autoFocus
               className="ember-prompt-input"
-              style={{ width: "100%", padding: "8px 4px", fontSize: 15, borderBottom: "1px solid var(--border)", marginBottom: 10 }}
-              placeholder="Jump to chip, pinned view, or action…"
+              style={{
+                width: "100%",
+                padding: "8px 4px",
+                fontSize: 15,
+                borderBottom: "1px solid var(--border)",
+                marginBottom: 10,
+              }}
+              placeholder="Jump to table, tab, or pinned dashboard…"
               value={paletteQuery}
               onChange={(e) => setPaletteQuery(e.target.value)}
             />
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {chips
-                .filter((c) => c.label.toLowerCase().includes(paletteQuery.toLowerCase()))
-                .map((c) => (
+              {(schema?.tables || [])
+                .filter((t) => t.name.toLowerCase().includes(paletteQuery.toLowerCase()))
+                .map((t) => (
                   <button
-                    key={c.label}
+                    key={t.name}
                     type="button"
                     className="ember-rail-item"
                     onClick={() => {
                       setPaletteOpen(false);
-                      void runPrompt(c.prompt);
+                      setActiveTable(t.name);
+                      setTableFilter(null);
+                      setTab("table");
                     }}
                   >
-                    <span>{c.label}</span>
-                    <span className="ember-rail-item-sub">Run</span>
+                    <span>Table: {t.name}</span>
+                    <span className="ember-rail-item-sub">{t.row_count} rows</span>
                   </button>
                 ))}
               {pinnedViews
@@ -779,9 +912,10 @@ export function App({ embedToken }: { embedToken?: string }) {
                       setActiveSource(v.source);
                       setCurrentPrompt(v.prompt);
                       setResponseCode(v.code);
+                      setTab("ai");
                     }}
                   >
-                    <span>{v.title}</span>
+                    <span>Dashboard: {v.title}</span>
                     <span className="ember-rail-item-sub">Pinned</span>
                   </button>
                 ))}

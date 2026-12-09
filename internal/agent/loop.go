@@ -22,23 +22,37 @@ type LLMConfig struct {
 	Model     string
 	APIKeyEnv string
 	APIKey    string // optional direct override (e.g. from settings drawer)
+	Offline   bool   // only true when `ember demo --offline` is explicitly passed
 }
 
 func (c LLMConfig) ResolveKey() string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
+	if v := os.Getenv("EMBER_API_KEY"); v != "" {
+		return v
+	}
 	if c.APIKeyEnv != "" {
 		if v := os.Getenv(c.APIKeyEnv); v != "" {
 			return v
 		}
 	}
-	for _, env := range []string{"OPENAI_API_KEY", "THESYS_API_KEY", "EMBER_API_KEY"} {
+	for _, env := range []string{"OPENAI_API_KEY", "THESYS_API_KEY"} {
 		if v := os.Getenv(env); v != "" {
 			return v
 		}
 	}
 	return ""
+}
+
+func (c LLMConfig) IsConfigured() bool {
+	if c.ResolveKey() != "" {
+		return true
+	}
+	if c.BaseURL != "" && (strings.Contains(c.BaseURL, "localhost") || strings.Contains(c.BaseURL, "127.0.0.1")) {
+		return true
+	}
+	return false
 }
 
 type Message struct {
@@ -72,10 +86,18 @@ type Agent struct {
 
 func NewAgent(runner *ToolRunner, cfg LLMConfig) *Agent {
 	if cfg.BaseURL == "" {
-		cfg.BaseURL = "https://api.openai.com/v1"
+		if v := os.Getenv("EMBER_BASE_URL"); v != "" {
+			cfg.BaseURL = v
+		} else {
+			cfg.BaseURL = "https://api.openai.com/v1"
+		}
 	}
 	if cfg.Model == "" {
-		cfg.Model = "gpt-4o-mini"
+		if v := os.Getenv("EMBER_MODEL"); v != "" {
+			cfg.Model = v
+		} else {
+			cfg.Model = "gpt-4o-mini"
+		}
 	}
 	return &Agent{
 		Runner: runner,
@@ -89,9 +111,13 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 	apiKey := a.Config.ResolveKey()
 	isLocal := strings.Contains(a.Config.BaseURL, "localhost") || strings.Contains(a.Config.BaseURL, "127.0.0.1")
 
-	if apiKey == "" && !isLocal {
-		// Deterministic local fallback so `ember demo` and offline tests work out-of-the-box without an API key.
+	if a.Config.Offline && apiKey == "" && !isLocal {
 		return a.runOfflineFallback(ctx, source, prompt, emit)
+	}
+	if apiKey == "" && !isLocal {
+		err := fmt.Errorf("no LLM model configured: set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or use flags)")
+		emit(StreamEvent{Type: "error", Content: err.Error()})
+		return "", err
 	}
 
 	sysPrompt := SystemPrompt + fmt.Sprintf("\n\nActive default data source: %q.", source)

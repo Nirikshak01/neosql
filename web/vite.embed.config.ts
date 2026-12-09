@@ -10,6 +10,10 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, "../internal/server/webdist"),
     emptyOutDir: false,
+    sourcemap: false,
+    rollupOptions: {
+      maxParallelFileOps: 2,
+    },
     lib: {
       entry: path.resolve(__dirname, "src/embed/embed.tsx"),
       name: "EmberEmbed",

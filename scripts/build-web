@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR/web"
 
-npm run build
-npm run build:embed
+export NODE_OPTIONS="--max-old-space-size=1280"
+npx vite build
+npx vite build --config vite.embed.config.ts
 
 # Pre-compress JS/CSS assets so the single static Go binary stays well under 25 MB
 find "$ROOT_DIR/internal/server/webdist" -type f \( -name "*.js" -o -name "*.css" \) -exec gzip -9 -f {} +

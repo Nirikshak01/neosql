@@ -1,0 +1,9 @@
+{
+  "name": "ember-db-darwin-arm64",
+  "version": "0.1.0",
+  "description": "macOS arm64 binary for ember-db",
+  "license": "MIT",
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "files": ["bin/ember"]
+}
