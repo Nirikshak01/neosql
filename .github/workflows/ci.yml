@@ -123,5 +123,7 @@ jobs:
           mkdir -p /tmp/ember-npm-test
           cd /tmp/ember-npm-test
           npm init -y
-          npm install "$GITHUB_WORKSPACE/npm/${{ matrix.npm_pkg }}" "$GITHUB_WORKSPACE/npm/ember-db"
+          npm pack "$GITHUB_WORKSPACE/npm/${{ matrix.npm_pkg }}"
+          npm pack "$GITHUB_WORKSPACE/npm/ember-db"
+          npm install --ignore-scripts --omit=optional --no-audit --no-fund ./*.tgz
           npx ember-db --version
