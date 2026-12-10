@@ -105,3 +105,24 @@ func TestTUIEditDiffAndUndo(t *testing.T) {
 		t.Fatal("expected pending change to be undone")
 	}
 }
+
+func TestTUIOfflineAgentOpenUIRender(t *testing.T) {
+	m := setupDemoModel(t)
+	m1, cmd := m.startAgentPrompt("revenue by category")
+	if cmd == nil {
+		t.Fatal("expected agent command")
+	}
+	for cmd != nil {
+		msg := cmd()
+		var next tea.Model
+		next, cmd = m1.Update(msg)
+		m1 = next.(Model)
+		if !m1.streaming && cmd == nil {
+			break
+		}
+	}
+	v := m1.View()
+	if !strings.Contains(v, "demo (sqlite)") || !strings.Contains(v, "█") {
+		t.Fatalf("expected offline OpenUI BarChart render in TUI, got:\n%s", v)
+	}
+}

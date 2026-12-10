@@ -1,23 +1,26 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="ember — Minimal Database Studio + Optional OpenUI" width="100%" />
+  <img src="assets/banner.svg" alt="ember — Pure Terminal Database Studio + OpenUI" width="100%" />
 </p>
 
 # ember
 
-**One command. Any database. Clean studio + optional OpenUI.**
+**One command. Any database. Pure terminal studio + OpenUI.**
 
-`ember` is a single static Go binary (`< 25 MB`, installable with `npx ember-db`) that attaches to **PostgreSQL, MySQL, SQLite, MongoDB, or CSV** and launches a clean, keyboard-first database studio in your browser. Works 100% with **no LLM configured**; when you set an OpenAI-compatible model, an optional prompt bar turns natural-language questions into live **OpenUI** charts, KPIs, and diffs right inside the studio.
+`ember` is a single static Go binary (`CGO_ENABLED=0`, installable with `npx ember-db`) that attaches to **PostgreSQL, MySQL, SQLite, MongoDB, or CSV** and launches a clean, keyboard-first **Terminal UI (TUI)** directly in your terminal — zero browser, zero HTTP server. Works 100% offline with **no LLM configured**; when you export an OpenAI-compatible model, an optional split-pane AI chat streams **OpenUI Lang** into interactive terminal tables, charts, ER diagrams, and diff confirmations.
 
 ---
 
 ## 10-Second Quickstart
 
 ```bash
-# Attach directly to Postgres, MySQL, SQLite, MongoDB, or CSV
+# Attach directly to Postgres, MySQL, SQLite, MongoDB, or CSV in your terminal
 npx ember-db postgres://user:pass@localhost:5432/mydb
 
 # Or launch the zero-config seeded shop database
 npx ember-db demo
+
+# With offline demo AI OpenUI screens (no API key required)
+npx ember-db demo --offline
 ```
 
 Install globally if you prefer:
@@ -29,54 +32,42 @@ ember postgres://user:pass@localhost:5432/mydb
 
 ---
 
-## Studio Features (Zero LLM Required)
+## Pure Terminal Studio Features (Zero LLM Required)
 
-- **Explorer Tree & Paginated Grid:** Browse `source -> tables/collections` with row counts, 50-row server-side pagination, column sorting, per-column filters, global search, column types, and PK/FK badges.
-- **Safe Inline CRUD:** Edit cells, add rows, and delete rows (only on tables with a primary key; tables without one render read-only). Changes stage in a `N changes pending` bar → **Review** sheet with Before/After diff → **Apply** → **Undo** toast.
-- **Relations ER Diagram:** Auto-laid-out SVG entity-relationship diagram from `Schema()` foreign keys with pan/zoom and click-to-open. Foreign-key cells link directly to referenced rows, and a **Referenced by** panel shows child tables with counts. (For MongoDB, collections are shown with no inferred joins.)
-- **Read-Only SQL Console:** Execute guarded `SELECT` queries with history, CSV/JSON export, and one-click **Chart this**.
-- **Dashboards:** Turn any table or SQL result into Bar, Line, or Stat views with real column legends and live pinned dashboards (`~/.ember/views`).
-- **Optional OpenUI Prompt Bar:** Shown when `EMBER_BASE_URL`, `EMBER_MODEL`, and `EMBER_API_KEY` (or `--base-url` / `--model` / `--api-key-env`) are set. Streams OpenUI Lang over SSE using `StatRow`, `EditableTable`, `ConfirmChange`, `QueryDetails`, and `SourceBadge`.
+- **Split-Pane Layout:** Left pane (~30%, collapsible with `b`) shows your connected source, tables/collections with row counts, and optional AI chat. Right pane (~70%) hosts four keyboard-driven tabs:
+  - **`[1] Table`:** Paginated 50-row grid, column `PK*` / `FK→` badges, sort (`s`), filter (`/`), inline edit (`e`), add row (`a`), delete row (`d`) → `N changes pending` → Before/After diff overlay (`v`) → PK-scoped `Apply` (`y`) or `Undo` (`u`), FK jump (`g` / `Enter`), and `Referenced by` child table counts.
+  - **`[2] Relations`:** Clean Unicode box-and-arrow ER diagram (`┌orders┐ ──customer_id──▶ ┌customers┐`) built from `Schema()` foreign keys; arrow-key navigable + `Enter` opens the table. (For MongoDB, collections are listed with no inferred joins.)
+  - **`[3] SQL`:** Read-only SQL editor (`i`) with query history (`↑`/`↓`), guarded by `internal/guard`, plus CSV (`x`) / JSON (`X`) export.
+  - **`[4] OpenUI`:** Streaming OpenUI Lang terminal renderer supporting `Stack`, `Card`, `StatRow`, `Table`/`Col`, `EditableTable`, `BarChart` (`█` bars), `LineChart`, `PieChart`, `ConfirmChange`, `Form`/`Select`/`RadioGroup`/`Button`, `QueryDetails`, and box-and-arrow diagrams.
 
 ---
 
-## Server Mode & Remote Databases
+## Keyboard Shortcuts
 
-Ember binds to `127.0.0.1` by default. Database credentials never leave the terminal or reach the browser/LLM.
-
-### Option 1: SSH Tunnel (Recommended)
-```bash
-# On the remote server (binds loopback only)
-server$ npx ember-db postgres://user:pass@127.0.0.1:5432/prod --no-open
-
-# On your laptop
-laptop$ ssh -L 7777:127.0.0.1:7777 user@server
-# Open http://127.0.0.1:7777
-```
-
-### Option 2: Direct `--host 0.0.0.0` with Mandatory Token Auth
-```bash
-server$ npx ember-db postgres://user:pass@127.0.0.1:5432/prod --host 0.0.0.0
-# Prints: url: http://127.0.0.1:7777/?token=<random-token>
-```
-When `--host` is non-loopback:
-- A `--token` is mandatory (auto-generated if omitted).
-- Requests without `?token=` or a valid `ember_session` cookie receive `401 Unauthorized`.
-- Tokens are verified with constant-time comparison (`subtle.ConstantTimeCompare`), failed attempts are rate-limited (`429`), and CORS is disabled by default.
-
-### Option 3: Docker One-Liner
-```bash
-docker run --rm -p 7777:7777 -e EMBER_API_KEY="$EMBER_API_KEY" ghcr.io/nirikshak01/ember:v0.1.0 \
-  postgres://user:pass@host.docker.internal:5432/mydb --host 0.0.0.0 --no-open
-```
+| Key | Action |
+| --- | --- |
+| `1` – `4` | Switch tabs (`Table` / `Relations` / `SQL` / `OpenUI`) |
+| `Tab` / `Shift+Tab` | Cycle focus (Tables Tree → AI Chat → Right Pane) |
+| `b` | Collapse / expand left pane |
+| `↑↓←→` or `hjkl` | Navigate grid cells / tree / OpenUI widgets |
+| `n` / `p` | Next / previous 50-row page |
+| `s` | Cycle column sort (`ASC` / `DESC` / none) |
+| `/` | Filter rows (substring or `col=val`) |
+| `e` / `a` / `d` | Edit cell / Add row / Delete row (requires PK) |
+| `v` / `u` | View Before/After diff & Apply / Undo last change |
+| `g` / `Enter` | Jump to referenced Foreign Key row |
+| `i` | Edit read-only SQL query (`[3] SQL` tab) |
+| `x` / `X` | Export current grid to CSV / JSON |
+| `?` / `q` | Toggle help / Quit |
 
 ---
 
 ## Security Model
 
-1. **Read-Only Query Guard (`internal/guard`):** SQL queries pass comment/string stripping and must be a single `SELECT` (or `WITH ... SELECT`), capped at `1,000` rows and `10s`. Postgres uses `BEGIN READ ONLY` + `SET LOCAL statement_timeout = 10000`; SQLite uses `mode=ro` + `PRAGMA query_only = ON`; MongoDB allows `find`/`aggregate` only and rejects `$out`/`$merge`.
-2. **LLM Never Writes:** The agent only receives `list_sources`, `describe`, `query`, and `propose_change`. There is **no** apply tool for the model (verified in CI).
-3. **PK-Scoped Human Apply:** `UPDATE` and `DELETE` without primary keys are refused. Writes execute only after explicit human confirmation via `POST /api/changes/apply`.
+1. **Credentials Never Leave the Terminal:** No browser, no HTTP UI server, and database DSNs never reach an LLM.
+2. **Read-Only Query Guard (`internal/guard`):** SQL queries pass comment/string stripping and must be a single `SELECT` (or `WITH ... SELECT`), capped at `1,000` rows and `10s`. MongoDB allows `find`/`aggregate` only and rejects `$out`/`$merge`.
+3. **LLM Never Writes:** The agent only receives `list_sources`, `describe`, `query`, and `propose_change` — never `apply`.
+4. **PK-Scoped Human Apply:** `UPDATE` and `DELETE` without primary keys are refused; tables without a primary key are read-only in the grid.
 
 ---
 
@@ -97,11 +88,10 @@ Offline canned demo mode is isolated to `ember demo --offline`.
 
 | Command | Purpose |
 | --- | --- |
-| `ember <database-url>` | Open studio for `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
-| `ember demo [--offline]` | Launch seeded ~2,050-row SQLite shop database |
-| `ember ask "SELECT ..." --format table\|json\|ui` | Run queries from the terminal |
-| `ember token create\|list\|revoke` | Scoped HMAC tokens for embed mode |
-| `ember embed` | Print `<script>` tag for Shadow DOM embed widget |
+| `ember <database-url>` | Launch TUI for `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
+| `ember demo [--offline]` | Launch TUI with seeded ~2,050-row SQLite shop database |
+| `ember connect <dsn>` | Save a named connection |
+| `ember ask "SELECT ..." --format table\|json\|ui` | Run queries or OpenUI prompts from stdout |
 | `ember mcp` | Run stdio MCP server (`list_sources`, `describe`, `query`, `propose_change`) |
 
 ---
