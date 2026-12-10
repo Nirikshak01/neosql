@@ -30,7 +30,7 @@ const outDir = path.join(__dirname, "dist-bin");
 const outBin = path.join(outDir, target.bin);
 if (fs.existsSync(outBin)) process.exit(0);
 
-const url = `https://github.com/Nirikshak01/neosql-ui/releases/download/v${pkg.version}/neosql_${pkg.version}_${target.os}_${target.arch}.${target.ext}`;
+const url = `https://github.com/Nirikshak01/neosql/releases/download/v${pkg.version}/neosql_${pkg.version}_${target.os}_${target.arch}.${target.ext}`;
 
 function download(u, dest, redirects = 0) {
   return new Promise((resolve, reject) => {

@@ -9,4 +9,4 @@ npm i -g neosql-ui
 neosql demo
 ```
 
-See [github.com/Nirikshak01/neosql-ui](https://github.com/Nirikshak01/neosql-ui) for full documentation.
+See [github.com/Nirikshak01/neosql](https://github.com/Nirikshak01/neosql) for full documentation.

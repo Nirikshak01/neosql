@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${NEOSQL_REPO:-Nirikshak01/neosql-ui}"
+REPO="${NEOSQL_REPO:-Nirikshak01/neosql}"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 case "$ARCH" in
