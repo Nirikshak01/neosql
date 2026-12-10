@@ -47,8 +47,8 @@ func main() {
 		RunE:    runRoot,
 	}
 
-	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("NEOSQL_BASE_URL", envOrDefault("EMBER_BASE_URL", "https://api.openai.com/v1")), "OpenAI-compatible API base URL")
-	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("NEOSQL_MODEL", envOrDefault("EMBER_MODEL", "gpt-4o-mini")), "Model ID")
+	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("NEOSQL_BASE_URL", envOrDefault("EMBER_BASE_URL", "")), "OpenAI-compatible API base URL")
+	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("NEOSQL_MODEL", envOrDefault("EMBER_MODEL", "")), "Model ID")
 	rootCmd.PersistentFlags().StringVar(&flagAPIKeyEnv, "api-key-env", "OPENAI_API_KEY", "Environment variable holding the LLM API key")
 	rootCmd.PersistentFlags().BoolVar(&flagNoSamples, "no-samples", false, "Do not send sample rows to the LLM")
 	rootCmd.PersistentFlags().BoolVar(&flagReadOnly, "read-only", false, "Disable all write/apply operations globally")

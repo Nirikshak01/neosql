@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,19 +30,52 @@ func (c LLMConfig) ResolveKey() string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
-	for _, env := range []string{"NEOSQL_API_KEY", "EMBER_API_KEY"} {
-		if v := os.Getenv(env); v != "" {
-			return v
-		}
-	}
+	keys := []string{"NEOSQL_API_KEY", "EMBER_API_KEY"}
 	if c.APIKeyEnv != "" {
-		if v := os.Getenv(c.APIKeyEnv); v != "" {
+		keys = append(keys, c.APIKeyEnv)
+	}
+	keys = append(keys, "OPENAI_API_KEY", "THESYS_API_KEY")
+
+	for _, env := range keys {
+		if v := os.Getenv(env); v != "" {
 			return v
 		}
 	}
-	for _, env := range []string{"OPENAI_API_KEY", "THESYS_API_KEY"} {
-		if v := os.Getenv(env); v != "" {
+	for _, env := range keys {
+		if v := readDotEnv(env); v != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+func readDotEnv(key string) string {
+	paths := []string{".env"}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".env"))
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			line = strings.TrimPrefix(line, "export ")
+			eq := strings.IndexByte(line, '=')
+			if eq <= 0 {
+				continue
+			}
+			if strings.TrimSpace(line[:eq]) == key {
+				val := strings.TrimSpace(line[eq+1:])
+				val = strings.Trim(val, `"'`)
+				if val != "" {
+					return val
+				}
+			}
 		}
 	}
 	return ""
@@ -87,11 +121,14 @@ type Agent struct {
 }
 
 func NewAgent(runner *ToolRunner, cfg LLMConfig) *Agent {
+	isThesys := strings.HasPrefix(cfg.ResolveKey(), "sk-th-")
 	if cfg.BaseURL == "" {
 		if v := os.Getenv("NEOSQL_BASE_URL"); v != "" {
 			cfg.BaseURL = v
 		} else if v := os.Getenv("EMBER_BASE_URL"); v != "" {
 			cfg.BaseURL = v
+		} else if isThesys {
+			cfg.BaseURL = "https://api.thesys.dev/v1"
 		} else {
 			cfg.BaseURL = "https://api.openai.com/v1"
 		}
@@ -101,6 +138,8 @@ func NewAgent(runner *ToolRunner, cfg LLMConfig) *Agent {
 			cfg.Model = v
 		} else if v := os.Getenv("EMBER_MODEL"); v != "" {
 			cfg.Model = v
+		} else if isThesys {
+			cfg.Model = "google/gemini-3.6-flash-free"
 		} else {
 			cfg.Model = "gpt-4o-mini"
 		}
@@ -117,7 +156,7 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 	apiKey := a.Config.ResolveKey()
 	isLocal := strings.Contains(a.Config.BaseURL, "localhost") || strings.Contains(a.Config.BaseURL, "127.0.0.1")
 
-	if a.Config.Offline && apiKey == "" && !isLocal {
+	if a.Config.Offline {
 		return a.runOfflineFallback(ctx, source, prompt, emit)
 	}
 	if apiKey == "" && !isLocal {

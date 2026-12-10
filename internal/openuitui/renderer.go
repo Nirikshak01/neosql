@@ -104,6 +104,39 @@ func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
 			delete(visited, n.Name)
 			return res
 		}
+		// Support dot member access and array plucking (e.g., data.rows.category or item.name)
+		if dot := strings.IndexByte(n.Name, '.'); dot > 0 {
+			baseName := n.Name[:dot]
+			rest := strings.Split(n.Name[dot+1:], ".")
+			if base, ok := ctx.Program.Bindings[baseName]; ok && !visited[baseName] {
+				visited[baseName] = true
+				cur := ctx.resolve(base, visited)
+				delete(visited, baseName)
+				for _, field := range rest {
+					if cur.Kind == KindObject {
+						if f, ok := cur.Fields[field]; ok {
+							cur = ctx.resolve(f, visited)
+						} else {
+							return Node{Kind: KindNull}
+						}
+					} else if cur.Kind == KindArray {
+						plucked := make([]Node, 0, len(cur.Items))
+						for _, item := range cur.Items {
+							item = ctx.resolve(item, visited)
+							if item.Kind == KindObject {
+								if f, ok := item.Fields[field]; ok {
+									plucked = append(plucked, ctx.resolve(f, visited))
+								}
+							}
+						}
+						cur = Node{Kind: KindArray, Items: plucked}
+					} else {
+						return Node{Kind: KindNull}
+					}
+				}
+				return cur
+			}
+		}
 	}
 	if n.Kind == KindVarRef {
 		if target, ok := ctx.Program.Vars[n.Name]; ok {
@@ -390,7 +423,7 @@ func (ctx *RenderContext) renderStatRow(n Node, width int, visited map[string]bo
 		if highlight {
 			lines[1] = styleAccent.Render(truncate(val, cardW-4))
 		}
-		if delta != "" {
+		if delta != "" && delta != "null" {
 			dc := ColorSuccess
 			if strings.HasPrefix(delta, "-") {
 				dc = ColorError
