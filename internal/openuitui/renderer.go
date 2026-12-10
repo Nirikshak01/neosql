@@ -1,0 +1,1234 @@
+package openuitui
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+)
+
+// WidgetKind identifies an interactive widget extracted from an OpenUI Lang program.
+type WidgetKind string
+
+const (
+	WidgetSelect        WidgetKind = "select"
+	WidgetRadio         WidgetKind = "radio"
+	WidgetConfirmChange WidgetKind = "confirm_change"
+	WidgetButton        WidgetKind = "button"
+)
+
+// Option represents a selectable item inside a Select or RadioGroup.
+type Option struct {
+	Value string
+	Label string
+}
+
+// WidgetState describes an interactive widget in the rendered UI.
+type WidgetState struct {
+	ID       string
+	Kind     WidgetKind
+	Label    string
+	Options  []Option
+	Selected int
+	// ConfirmChange fields
+	ChangeID string
+	Source   string
+	Op       string
+	Target   string
+}
+
+// RenderContext holds state during a single render pass.
+type RenderContext struct {
+	Program      *Program
+	Width        int
+	FocusedIdx   int
+	WidgetStates map[string]*WidgetState
+	Widgets      []*WidgetState
+}
+
+// Render renders a parsed Program to a Lip Gloss string for the given terminal width.
+func Render(prog *Program, width int) string {
+	ctx := &RenderContext{
+		Program:      prog,
+		Width:        maxInt(width, 30),
+		FocusedIdx:   -1,
+		WidgetStates: make(map[string]*WidgetState),
+	}
+	return RenderWithContext(ctx)
+}
+
+// RenderWithContext renders using an existing RenderContext (preserving interactive widget state).
+func RenderWithContext(ctx *RenderContext) string {
+	if ctx.Program == nil {
+		return ""
+	}
+	if ctx.Width < 30 {
+		ctx.Width = 30
+	}
+	ctx.Widgets = nil
+
+	root, ok := ctx.Program.Bindings["root"]
+	if !ok {
+		if len(ctx.Program.Order) == 0 {
+			return ""
+		}
+		// Render bindings in order if root hasn't been seen yet
+		var parts []string
+		for _, k := range ctx.Program.Order {
+			if rendered := ctx.renderNode(ctx.Program.Bindings[k], ctx.Width, make(map[string]bool)); rendered != "" {
+				parts = append(parts, rendered)
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	}
+
+	out := ctx.renderNode(root, ctx.Width, make(map[string]bool))
+	if ctx.Program.Partial {
+		out += "\n" + styleMuted.Render("▌ streaming…")
+	}
+	return out
+}
+
+func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
+	if n.Kind == KindRef {
+		if visited[n.Name] {
+			return Node{Kind: KindNull}
+		}
+		if target, ok := ctx.Program.Bindings[n.Name]; ok {
+			visited[n.Name] = true
+			res := ctx.resolve(target, visited)
+			delete(visited, n.Name)
+			return res
+		}
+	}
+	if n.Kind == KindVarRef {
+		if target, ok := ctx.Program.Vars[n.Name]; ok {
+			return target
+		}
+	}
+	return n
+}
+
+func (ctx *RenderContext) renderNode(n Node, width int, visited map[string]bool) string {
+	if n.Kind == KindRef {
+		if visited[n.Name] {
+			return ""
+		}
+		if target, ok := ctx.Program.Bindings[n.Name]; ok {
+			visited[n.Name] = true
+			res := ctx.renderNode(target, width, visited)
+			delete(visited, n.Name)
+			return res
+		}
+		// Streaming placeholder for unresolved ref
+		return styleMuted.Render("· " + n.Name + "…")
+	}
+
+	if n.Kind == KindString {
+		return lipgloss.NewStyle().Width(width).Foreground(ColorText).Render(n.Str)
+	}
+	if n.Kind != KindCall {
+		return ""
+	}
+
+	switch n.Name {
+	case "Stack":
+		return ctx.renderStack(n, width, visited)
+	case "Card":
+		return ctx.renderCard(n, width, visited)
+	case "CardHeader":
+		return ctx.renderCardHeader(n, width)
+	case "InlineHeader":
+		return ctx.renderInlineHeader(n, width)
+	case "TextContent", "MarkDownRenderer":
+		return ctx.renderText(n, width)
+	case "Callout", "TextCallout":
+		return ctx.renderCallout(n, width)
+	case "CodeBlock":
+		return ctx.renderCodeBlock(n, width)
+	case "Separator":
+		return styleMuted.Render(strings.Repeat("─", maxInt(width-2, 10)))
+	case "SourceBadge":
+		return ctx.renderSourceBadge(n)
+	case "StatRow":
+		return ctx.renderStatRow(n, width, visited)
+	case "Table":
+		return ctx.renderTable(n, width, visited)
+	case "EditableTable":
+		return ctx.renderEditableTable(n, width, visited)
+	case "ConfirmChange":
+		return ctx.renderConfirmChange(n, width, visited)
+	case "BarChart", "HorizontalBarChart":
+		return ctx.renderBarChart(n, width, visited)
+	case "LineChart", "AreaChart":
+		return ctx.renderLineChart(n, width, visited)
+	case "PieChart", "SingleStackedBarChart", "RadialChart":
+		return ctx.renderPieChart(n, width, visited)
+	case "QueryDetails":
+		return ctx.renderQueryDetails(n, width)
+	case "Form":
+		return ctx.renderForm(n, width, visited)
+	case "FormControl":
+		return ctx.renderFormControl(n, width, visited)
+	case "Select":
+		return ctx.renderSelect(n, width, visited, WidgetSelect)
+	case "RadioGroup":
+		return ctx.renderSelect(n, width, visited, WidgetRadio)
+	case "Button":
+		return ctx.renderButton(n)
+	case "Buttons":
+		return ctx.renderButtons(n, visited)
+	case "Diagram", "FlowDiagram":
+		return ctx.renderDiagram(n, width, visited)
+	case "Tabs":
+		return ctx.renderTabs(n, width, visited)
+	default:
+		// Generic fallback for unknown components
+		var parts []string
+		for _, a := range n.Args {
+			if s := ctx.renderNode(a, width, visited); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+		return styleMuted.Render("[" + n.Name + "]")
+	}
+}
+
+func (ctx *RenderContext) renderStack(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	childrenNode := ctx.resolve(n.Args[0], visited)
+	dir := "column"
+	if len(n.Args) > 1 {
+		if d := ctx.asString(n.Args[1], visited); d != "" {
+			dir = d
+		}
+	}
+
+	var items []Node
+	if childrenNode.Kind == KindArray {
+		items = childrenNode.Items
+	} else {
+		items = []Node{childrenNode}
+	}
+
+	if dir == "row" && len(items) > 1 {
+		colWidth := maxInt((width-(len(items)-1)*2)/len(items), 16)
+		var rendered []string
+		for _, it := range items {
+			if r := ctx.renderNode(it, colWidth, visited); r != "" {
+				rendered = append(rendered, r)
+			}
+		}
+		return lipgloss.JoinHorizontal(lipgloss.Top, padBetween(rendered, "  ")...)
+	}
+
+	var rendered []string
+	for _, it := range items {
+		if r := ctx.renderNode(it, width, visited); r != "" {
+			rendered = append(rendered, r)
+		}
+	}
+	return strings.Join(rendered, "\n\n")
+}
+
+func (ctx *RenderContext) renderCard(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	innerWidth := maxInt(width-4, 20)
+	childrenNode := ctx.resolve(n.Args[0], visited)
+	var rendered []string
+	if childrenNode.Kind == KindArray {
+		for _, it := range childrenNode.Items {
+			if r := ctx.renderNode(it, innerWidth, visited); r != "" {
+				rendered = append(rendered, r)
+			}
+		}
+	} else if r := ctx.renderNode(childrenNode, innerWidth, visited); r != "" {
+		rendered = append(rendered, r)
+	}
+	body := strings.Join(rendered, "\n")
+	return styleCard.Width(width - 2).Render(body)
+}
+
+func (ctx *RenderContext) renderCardHeader(n Node, width int) string {
+	title := ctx.argStr(n, 0)
+	sub := ctx.argStr(n, 1)
+	var lines []string
+	if title != "" {
+		lines = append(lines, styleTitle.Render(truncate(title, width)))
+	}
+	if sub != "" {
+		lines = append(lines, styleSubtitle.Render(truncate(sub, width)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderInlineHeader(n Node, width int) string {
+	return ctx.renderCardHeader(n, width)
+}
+
+func (ctx *RenderContext) renderText(n Node, width int) string {
+	text := ctx.argStr(n, 0)
+	size := ctx.argStr(n, 1)
+	if strings.Contains(text, "┌") && strings.Contains(text, "┐") && (strings.Contains(text, "▶") || strings.Contains(text, "──")) {
+		return renderBoxDiagramText(text, width)
+	}
+	st := lipgloss.NewStyle().Width(width).Foreground(ColorText)
+	switch size {
+	case "large", "large-heavy":
+		st = st.Bold(true).Foreground(EmberAccent)
+	case "small-heavy":
+		st = st.Bold(true)
+	case "small":
+		st = st.Foreground(ColorMuted)
+	}
+	return st.Render(text)
+}
+
+func (ctx *RenderContext) renderCallout(n Node, width int) string {
+	variant := ctx.argStr(n, 0)
+	title := ctx.argStr(n, 1)
+	desc := ctx.argStr(n, 2)
+	borderColor := ColorInfo
+	switch variant {
+	case "success":
+		borderColor = ColorSuccess
+	case "warning":
+		borderColor = ColorWarn
+	case "error", "danger":
+		borderColor = ColorError
+	case "neutral":
+		borderColor = ColorBorder
+	}
+	st := lipgloss.NewStyle().
+		Border(lipgloss.NormalBorder(), false, false, false, true).
+		BorderForeground(borderColor).
+		PaddingLeft(1).
+		Width(maxInt(width-2, 20))
+	var lines []string
+	if title != "" {
+		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(borderColor).Render(title))
+	}
+	if desc != "" {
+		lines = append(lines, lipgloss.NewStyle().Foreground(ColorText).Render(desc))
+	}
+	return st.Render(strings.Join(lines, "\n"))
+}
+
+func (ctx *RenderContext) renderCodeBlock(n Node, width int) string {
+	lang := ctx.argStr(n, 0)
+	code := ctx.argStr(n, 1)
+	if lang == "diagram" || (strings.Contains(code, "┌") && strings.Contains(code, "▶")) {
+		return renderBoxDiagramText(code, width)
+	}
+	header := ""
+	if lang != "" {
+		header = styleMuted.Render(lang) + "\n"
+	}
+	return styleCard.Width(maxInt(width-2, 20)).Render(header + code)
+}
+
+func (ctx *RenderContext) renderSourceBadge(n Node) string {
+	source := ctx.argStr(n, 0)
+	engine := ctx.argStr(n, 1)
+	ro := false
+	if len(n.Args) > 2 && n.Args[2].Kind == KindBool {
+		ro = n.Args[2].Bool
+	}
+	label := fmt.Sprintf("● %s (%s)", source, engine)
+	if ro {
+		label += " [RO]"
+	}
+	return styleBadge.Render(label)
+}
+
+func (ctx *RenderContext) renderStatRow(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	arr := ctx.resolve(n.Args[0], visited)
+	if arr.Kind != KindArray || len(arr.Items) == 0 {
+		return ""
+	}
+	count := len(arr.Items)
+	cardW := maxInt((width-(count-1))/count, 14)
+	if count > 4 {
+		cardW = maxInt((width-3)/4, 14)
+	}
+
+	var cards []string
+	for _, it := range arr.Items {
+		it = ctx.resolve(it, visited)
+		var label, val, delta string
+		highlight := false
+		if it.Kind == KindObject {
+			label = ctx.asString(it.Fields["label"], visited)
+			val = ctx.asString(it.Fields["value"], visited)
+			delta = ctx.asString(it.Fields["delta"], visited)
+			if h, ok := it.Fields["highlight"]; ok && h.Kind == KindBool {
+				highlight = h.Bool
+			}
+		} else if it.Kind == KindCall {
+			label = ctx.argStr(it, 0)
+			val = ctx.argStr(it, 1)
+			delta = ctx.argStr(it, 2)
+		}
+		lines := []string{
+			styleMuted.Render(truncate(label, cardW-4)),
+			lipgloss.NewStyle().Bold(true).Foreground(ColorText).Render(truncate(val, cardW-4)),
+		}
+		if highlight {
+			lines[1] = styleAccent.Render(truncate(val, cardW-4))
+		}
+		if delta != "" {
+			dc := ColorSuccess
+			if strings.HasPrefix(delta, "-") {
+				dc = ColorError
+			}
+			lines = append(lines, lipgloss.NewStyle().Foreground(dc).Render(delta))
+		}
+		box := styleCard
+		if highlight {
+			box = styleHighlight
+		}
+		cards = append(cards, box.Width(cardW-2).Render(strings.Join(lines, "\n")))
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, padBetween(cards, " ")...)
+}
+
+func (ctx *RenderContext) renderTable(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	colsNode := ctx.resolve(n.Args[0], visited)
+	if colsNode.Kind != KindArray || len(colsNode.Items) == 0 {
+		return styleMuted.Render("(empty table)")
+	}
+
+	type colData struct {
+		label string
+		typ   string
+		vals  []string
+	}
+	var cols []colData
+	maxRows := 0
+	for _, cNode := range colsNode.Items {
+		c := ctx.resolve(cNode, visited)
+		if c.Kind != KindCall || c.Name != "Col" {
+			continue
+		}
+		label := ctx.argStr(c, 0)
+		typ := ctx.argStr(c, 2)
+		dataNode := Node{Kind: KindArray}
+		if len(c.Args) > 1 {
+			dataNode = ctx.resolve(c.Args[1], visited)
+		}
+		var vals []string
+		if dataNode.Kind == KindArray {
+			for _, v := range dataNode.Items {
+				vals = append(vals, ctx.asString(v, visited))
+			}
+		}
+		if len(vals) > maxRows {
+			maxRows = len(vals)
+		}
+		cols = append(cols, colData{label: label, typ: typ, vals: vals})
+	}
+	if len(cols) == 0 {
+		return styleMuted.Render("(no columns)")
+	}
+
+	headers := make([]string, len(cols))
+	isNum := make([]bool, len(cols))
+	rows := make([][]string, maxRows)
+	for r := 0; r < maxRows; r++ {
+		rows[r] = make([]string, len(cols))
+	}
+	for ci, c := range cols {
+		headers[ci] = c.label
+		isNum[ci] = c.typ == "number"
+		for r := 0; r < maxRows; r++ {
+			if r < len(c.vals) {
+				rows[r][ci] = c.vals[r]
+			}
+		}
+	}
+	return renderGridTable(headers, rows, isNum, width, 20)
+}
+
+func (ctx *RenderContext) renderEditableTable(n Node, width int, visited map[string]bool) string {
+	title := ctx.argStr(n, 0)
+	source := ctx.argStr(n, 1)
+	table := ctx.argStr(n, 2)
+	pk := ctx.argStr(n, 3)
+
+	var headers []string
+	if len(n.Args) > 4 {
+		colArr := ctx.resolve(n.Args[4], visited)
+		if colArr.Kind == KindArray {
+			for _, c := range colArr.Items {
+				headers = append(headers, ctx.asString(c, visited))
+			}
+		}
+	}
+	var rows [][]string
+	if len(n.Args) > 5 {
+		rowArr := ctx.resolve(n.Args[5], visited)
+		if rowArr.Kind == KindArray {
+			for _, r := range rowArr.Items {
+				r = ctx.resolve(r, visited)
+				if r.Kind == KindArray {
+					row := make([]string, len(r.Items))
+					for i, cell := range r.Items {
+						row[i] = ctx.asString(cell, visited)
+					}
+					rows = append(rows, row)
+				}
+			}
+		}
+	}
+
+	badge := styleAccent.Render(fmt.Sprintf("✎ %s", title)) + styleMuted.Render(fmt.Sprintf("  [%s.%s · PK: %s · %d rows]", source, table, pk, len(rows)))
+	if len(headers) == 0 {
+		return badge
+	}
+	return badge + "\n" + renderGridTable(headers, rows, nil, width, 15)
+}
+
+func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[string]bool) string {
+	// ConfirmChange(changeId, source, op, target, before, after) or ConfirmChange({change_id, ...})
+	var changeID, source, op, target string
+	var before, after map[string]string
+
+	if len(n.Args) == 1 && n.Args[0].Kind == KindObject {
+		obj := n.Args[0].Fields
+		changeID = ctx.asString(obj["change_id"], visited)
+		source = ctx.asString(obj["source"], visited)
+		op = ctx.asString(obj["op"], visited)
+		target = ctx.asString(obj["target"], visited)
+		before = ctx.nodeToFlatMap(obj["before"], visited)
+		after = ctx.nodeToFlatMap(obj["after"], visited)
+	} else {
+		changeID = ctx.argStr(n, 0)
+		source = ctx.argStr(n, 1)
+		op = ctx.argStr(n, 2)
+		target = ctx.argStr(n, 3)
+		if len(n.Args) > 4 {
+			before = ctx.nodeToFlatMap(n.Args[4], visited)
+		}
+		if len(n.Args) > 5 {
+			after = ctx.nodeToFlatMap(n.Args[5], visited)
+		}
+	}
+
+	wID := "confirm:" + changeID + ":" + target
+	w := ctx.registerWidget(wID, WidgetConfirmChange, fmt.Sprintf("%s %s.%s", strings.ToUpper(op), source, target), []Option{
+		{Value: "apply", Label: "Apply"},
+		{Value: "cancel", Label: "Cancel"},
+	})
+	w.ChangeID = changeID
+	w.Source = source
+	w.Op = op
+	w.Target = target
+	focused := ctx.isFocused(w)
+
+	var lines []string
+	lines = append(lines, styleAccent.Render(fmt.Sprintf("Proposed %s on %s.%s", strings.ToUpper(op), source, target)))
+	keys := unionKeys(before, after)
+	for _, k := range keys {
+		bVal, hasB := before[k]
+		aVal, hasA := after[k]
+		if hasB && hasA && bVal == aVal {
+			lines = append(lines, styleMuted.Render(fmt.Sprintf("  %s: %s", k, bVal)))
+			continue
+		}
+		if hasB {
+			lines = append(lines, lipgloss.NewStyle().Foreground(ColorError).Render(fmt.Sprintf("- %s: %s", k, bVal)))
+		}
+		if hasA {
+			lines = append(lines, lipgloss.NewStyle().Foreground(ColorSuccess).Render(fmt.Sprintf("+ %s: %s", k, aVal)))
+		}
+	}
+
+	applyBtn := "[ Apply ]"
+	cancelBtn := "[ Cancel ]"
+	if w.Selected == 0 {
+		if focused {
+			applyBtn = styleAccent.Render("▶ [ Apply ]")
+		} else {
+			applyBtn = lipgloss.NewStyle().Bold(true).Foreground(ColorSuccess).Render("[ Apply ]")
+		}
+	} else {
+		if focused {
+			cancelBtn = styleAccent.Render("▶ [ Cancel ]")
+		} else {
+			cancelBtn = lipgloss.NewStyle().Bold(true).Foreground(ColorError).Render("[ Cancel ]")
+		}
+	}
+	lines = append(lines, "", applyBtn+"   "+cancelBtn)
+	box := styleCard
+	if focused {
+		box = styleHighlight
+	}
+	return box.Width(maxInt(width-2, 24)).Render(strings.Join(lines, "\n"))
+}
+
+func (ctx *RenderContext) renderBarChart(n Node, width int, visited map[string]bool) string {
+	labels := ctx.extractStringSlice(n, 0, visited)
+	seriesList := ctx.extractSeries(n, 1, visited)
+	if len(labels) == 0 || len(seriesList) == 0 {
+		return styleMuted.Render("(chart: no data)")
+	}
+
+	// Find global max and label width
+	maxVal := 0.0
+	maxLabelW := 0
+	for _, l := range labels {
+		if len(l) > maxLabelW {
+			maxLabelW = len(l)
+		}
+	}
+	if maxLabelW > 18 {
+		maxLabelW = 18
+	}
+	for _, s := range seriesList {
+		for _, v := range s.values {
+			if v > maxVal {
+				maxVal = v
+			}
+		}
+	}
+	if maxVal <= 0 {
+		maxVal = 1
+	}
+
+	barMaxW := maxInt(width-maxLabelW-16, 10)
+	colors := []lipgloss.TerminalColor{EmberAccent, ColorInfo, ColorSuccess, ColorWarn}
+
+	var lines []string
+	// Legend
+	if len(seriesList) > 0 {
+		var leg []string
+		for i, s := range seriesList {
+			c := colors[i%len(colors)]
+			leg = append(leg, lipgloss.NewStyle().Foreground(c).Render("■")+" "+styleMuted.Render(s.name))
+		}
+		lines = append(lines, strings.Join(leg, "   "))
+	}
+
+	for i, lbl := range labels {
+		paddedLbl := fmt.Sprintf("%-*s", maxLabelW, truncate(lbl, maxLabelW))
+		for si, s := range seriesList {
+			var val float64
+			if i < len(s.values) {
+				val = s.values[i]
+			}
+			barLen := int(math.Round((val / maxVal) * float64(barMaxW)))
+			if val > 0 && barLen == 0 {
+				barLen = 1
+			}
+			c := colors[si%len(colors)]
+			bar := lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("█", barLen))
+			prefix := styleMuted.Render(paddedLbl)
+			if si > 0 {
+				prefix = strings.Repeat(" ", maxLabelW)
+			}
+			lines = append(lines, fmt.Sprintf("%s │ %s %s", prefix, bar, styleTitle.Render(formatNumber(val))))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderLineChart(n Node, width int, visited map[string]bool) string {
+	labels := ctx.extractStringSlice(n, 0, visited)
+	seriesList := ctx.extractSeries(n, 1, visited)
+	if len(labels) == 0 || len(seriesList) == 0 {
+		return styleMuted.Render("(line chart: no data)")
+	}
+
+	// Render a crisp multi-row spark/block chart using 8 vertical sub-levels: ▁▂▃▄▅▆▇█
+	blocks := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+	vals := seriesList[0].values
+	if len(vals) == 0 {
+		return styleMuted.Render("(line chart: empty series)")
+	}
+	minV, maxV := vals[0], vals[0]
+	for _, v := range vals {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	span := maxV - minV
+	if span == 0 {
+		span = 1
+	}
+
+	chartW := minInt(len(vals), maxInt(width-14, 10))
+	step := float64(len(vals)) / float64(chartW)
+	var barRunes []rune
+	for i := 0; i < chartW; i++ {
+		idx := int(float64(i) * step)
+		if idx >= len(vals) {
+			idx = len(vals) - 1
+		}
+		norm := (vals[idx] - minV) / span
+		bIdx := int(math.Round(norm * 7))
+		if bIdx < 0 {
+			bIdx = 0
+		}
+		if bIdx > 7 {
+			bIdx = 7
+		}
+		barRunes = append(barRunes, blocks[bIdx])
+	}
+
+	legend := lipgloss.NewStyle().Foreground(EmberAccent).Render("━") + " " + styleMuted.Render(seriesList[0].name) +
+		styleMuted.Render(fmt.Sprintf("  min %s · max %s", formatNumber(minV), formatNumber(maxV)))
+	spark := lipgloss.NewStyle().Foreground(EmberAccent).Render(string(barRunes))
+	xAxis := ""
+	if len(labels) > 1 {
+		first := labels[0]
+		last := labels[len(labels)-1]
+		gap := maxInt(chartW-len(first)-len(last), 1)
+		xAxis = styleMuted.Render(first + strings.Repeat(" ", gap) + last)
+	} else if len(labels) == 1 {
+		xAxis = styleMuted.Render(labels[0])
+	}
+
+	return strings.Join([]string{legend, spark, xAxis}, "\n")
+}
+
+func (ctx *RenderContext) renderPieChart(n Node, width int, visited map[string]bool) string {
+	labels := ctx.extractStringSlice(n, 0, visited)
+	var vals []float64
+	if len(n.Args) > 1 {
+		arr := ctx.resolve(n.Args[1], visited)
+		if arr.Kind == KindArray {
+			for _, it := range arr.Items {
+				it = ctx.resolve(it, visited)
+				if it.Kind == KindNumber {
+					vals = append(vals, it.Num)
+				}
+			}
+		}
+	}
+	if len(labels) == 0 || len(vals) == 0 {
+		return styleMuted.Render("(pie chart: no data)")
+	}
+	total := 0.0
+	for _, v := range vals {
+		if v > 0 {
+			total += v
+		}
+	}
+	if total <= 0 {
+		total = 1
+	}
+
+	colors := []lipgloss.TerminalColor{EmberAccent, ColorInfo, ColorSuccess, ColorWarn}
+	barW := maxInt(width-4, 16)
+	var segs []string
+	var legend []string
+	for i := 0; i < len(labels) && i < len(vals); i++ {
+		pct := (vals[i] / total) * 100
+		w := int(math.Round((vals[i] / total) * float64(barW)))
+		if vals[i] > 0 && w == 0 {
+			w = 1
+		}
+		c := colors[i%len(colors)]
+		segs = append(segs, lipgloss.NewStyle().Foreground(c).Render(strings.Repeat("█", w)))
+		legend = append(legend, lipgloss.NewStyle().Foreground(c).Render("■")+" "+fmt.Sprintf("%s (%.0f%%)", labels[i], pct))
+	}
+	return strings.Join(segs, "") + "\n" + strings.Join(legend, "  ")
+}
+
+func (ctx *RenderContext) renderQueryDetails(n Node, width int) string {
+	source := ctx.argStr(n, 0)
+	sql := ctx.argStr(n, 1)
+	ms := ctx.argNum(n, 2)
+	rows := ctx.argNum(n, 3)
+	trunc := false
+	if len(n.Args) > 4 && n.Args[4].Kind == KindBool {
+		trunc = n.Args[4].Bool
+	}
+	meta := fmt.Sprintf("SQL [%s · %.0fms · %.0f rows", source, ms, rows)
+	if trunc {
+		meta += " · truncated"
+	}
+	meta += "]"
+	return styleMuted.Render(meta) + "\n" + styleMuted.Render(truncate(strings.Join(strings.Fields(sql), " "), width-2))
+}
+
+func (ctx *RenderContext) renderForm(n Node, width int, visited map[string]bool) string {
+	var parts []string
+	if len(n.Args) > 2 {
+		fields := ctx.resolve(n.Args[2], visited)
+		if fields.Kind == KindArray {
+			for _, f := range fields.Items {
+				if r := ctx.renderNode(f, width-2, visited); r != "" {
+					parts = append(parts, r)
+				}
+			}
+		}
+	}
+	if len(n.Args) > 1 {
+		if r := ctx.renderNode(n.Args[1], width-2, visited); r != "" {
+			parts = append(parts, r)
+		}
+	}
+	return styleCard.Width(maxInt(width-2, 20)).Render(strings.Join(parts, "\n\n"))
+}
+
+func (ctx *RenderContext) renderFormControl(n Node, width int, visited map[string]bool) string {
+	label := ctx.argStr(n, 0)
+	var body string
+	if len(n.Args) > 1 {
+		body = ctx.renderNode(n.Args[1], width, visited)
+	}
+	hint := ctx.argStr(n, 2)
+	var lines []string
+	if label != "" {
+		lines = append(lines, styleTitle.Render(label))
+	}
+	if body != "" {
+		lines = append(lines, body)
+	}
+	if hint != "" {
+		lines = append(lines, styleMuted.Render(hint))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderSelect(n Node, width int, visited map[string]bool, kind WidgetKind) string {
+	name := ctx.argStr(n, 0)
+	var opts []Option
+	if len(n.Args) > 1 {
+		arr := ctx.resolve(n.Args[1], visited)
+		if arr.Kind == KindArray {
+			for _, it := range arr.Items {
+				it = ctx.resolve(it, visited)
+				if it.Kind == KindCall {
+					if it.Name == "SelectItem" {
+						opts = append(opts, Option{Value: ctx.argStr(it, 0), Label: ctx.argStr(it, 1)})
+					} else if it.Name == "RadioItem" {
+						opts = append(opts, Option{Value: ctx.argStr(it, 2), Label: ctx.argStr(it, 0)})
+					}
+				}
+			}
+		}
+	}
+	w := ctx.registerWidget(string(kind)+":"+name, kind, name, opts)
+	focused := ctx.isFocused(w)
+
+	var lines []string
+	for i, o := range opts {
+		cursor := "  "
+		bullet := "( )"
+		st := lipgloss.NewStyle().Foreground(ColorText)
+		if i == w.Selected {
+			bullet = "(•)"
+			st = styleAccent
+		}
+		if focused && i == w.Selected {
+			cursor = styleAccent.Render("> ")
+		}
+		lines = append(lines, fmt.Sprintf("%s%s %s", cursor, st.Render(bullet), st.Render(o.Label)))
+	}
+	if len(lines) == 0 {
+		return styleMuted.Render("(no options)")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderButton(n Node) string {
+	label := ctx.argStr(n, 0)
+	w := ctx.registerWidget("btn:"+label, WidgetButton, label, nil)
+	if ctx.isFocused(w) {
+		return styleAccent.Render("▶ [ " + label + " ]")
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(ColorText).Render("[ " + label + " ]")
+}
+
+func (ctx *RenderContext) renderButtons(n Node, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	arr := ctx.resolve(n.Args[0], visited)
+	if arr.Kind != KindArray {
+		return ""
+	}
+	var btns []string
+	for _, b := range arr.Items {
+		btns = append(btns, ctx.renderNode(b, 20, visited))
+	}
+	return strings.Join(btns, "  ")
+}
+
+func (ctx *RenderContext) renderDiagram(n Node, width int, visited map[string]bool) string {
+	// Diagram(nodes, edges) or Diagram(rawText)
+	if len(n.Args) == 1 {
+		s := ctx.asString(n.Args[0], visited)
+		if s != "" {
+			return renderBoxDiagramText(s, width)
+		}
+	}
+	nodes := ctx.extractStringSlice(n, 0, visited)
+	var lines []string
+	for i, nd := range nodes {
+		box := styleCard.Render(nd)
+		lines = append(lines, box)
+		if i+1 < len(nodes) {
+			lines = append(lines, styleAccent.Render("   │\n   ▼"))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderTabs(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	arr := ctx.resolve(n.Args[0], visited)
+	if arr.Kind != KindArray || len(arr.Items) == 0 {
+		return ""
+	}
+	var headers []string
+	var firstBody string
+	for i, it := range arr.Items {
+		it = ctx.resolve(it, visited)
+		if it.Kind != KindCall || it.Name != "TabItem" {
+			continue
+		}
+		trig := ctx.argStr(it, 1)
+		if i == 0 {
+			headers = append(headers, styleAccent.Render("["+trig+"]"))
+			if len(it.Args) > 2 {
+				cArr := ctx.resolve(it.Args[2], visited)
+				if cArr.Kind == KindArray {
+					var parts []string
+					for _, c := range cArr.Items {
+						if r := ctx.renderNode(c, width, visited); r != "" {
+							parts = append(parts, r)
+						}
+					}
+					firstBody = strings.Join(parts, "\n")
+				}
+			}
+		} else {
+			headers = append(headers, styleMuted.Render(" "+trig+" "))
+		}
+	}
+	return strings.Join(headers, " ") + "\n" + firstBody
+}
+
+func renderBoxDiagramText(raw string, width int) string {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		l = truncate(l, width)
+		if strings.Contains(l, "▶") || strings.Contains(l, "◀") || strings.Contains(l, "──") {
+			out = append(out, lipgloss.NewStyle().Foreground(EmberAccent).Render(l))
+		} else {
+			out = append(out, lipgloss.NewStyle().Foreground(ColorText).Render(l))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func renderGridTable(headers []string, rows [][]string, isNum []bool, maxWidth int, maxRows int) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	if maxRows > 0 && len(rows) > maxRows {
+		rows = rows[:maxRows]
+	}
+
+	colW := make([]int, len(headers))
+	for i, h := range headers {
+		colW[i] = len([]rune(h))
+	}
+	for _, r := range rows {
+		for i, c := range r {
+			if i < len(colW) {
+				if l := len([]rune(c)); l > colW[i] {
+					colW[i] = l
+				}
+			}
+		}
+	}
+	// Cap total width proportionally
+	totalW := len(headers)*3 + 1
+	for _, w := range colW {
+		totalW += w
+	}
+	if totalW > maxWidth && len(colW) > 0 {
+		avail := maxInt(maxWidth-(len(headers)*3+1), len(headers)*4)
+		per := maxInt(avail/len(headers), 4)
+		for i := range colW {
+			if colW[i] > per {
+				colW[i] = per
+			}
+		}
+	}
+
+	borderSt := styleMuted
+	top := "┌"
+	mid := "├"
+	bot := "└"
+	for i, w := range colW {
+		seg := strings.Repeat("─", w+2)
+		top += seg
+		mid += seg
+		bot += seg
+		if i+1 < len(colW) {
+			top += "┬"
+			mid += "┼"
+			bot += "┴"
+		}
+	}
+	top += "┐"
+	mid += "┤"
+	bot += "┘"
+
+	var out []string
+	out = append(out, borderSt.Render(top))
+
+	var hdrCells []string
+	for i, h := range headers {
+		hdrCells = append(hdrCells, " "+styleHeaderCell.Render(fmt.Sprintf("%-*s", colW[i], truncate(h, colW[i])))+" ")
+	}
+	out = append(out, borderSt.Render("│")+strings.Join(hdrCells, borderSt.Render("│"))+borderSt.Render("│"))
+	out = append(out, borderSt.Render(mid))
+
+	for _, r := range rows {
+		var cells []string
+		for i := range headers {
+			val := ""
+			if i < len(r) {
+				val = r[i]
+			}
+			t := truncate(val, colW[i])
+			if i < len(isNum) && isNum[i] {
+				t = fmt.Sprintf("%*s", colW[i], t)
+			} else {
+				t = fmt.Sprintf("%-*s", colW[i], t)
+			}
+			cells = append(cells, " "+lipgloss.NewStyle().Foreground(ColorText).Render(t)+" ")
+		}
+		out = append(out, borderSt.Render("│")+strings.Join(cells, borderSt.Render("│"))+borderSt.Render("│"))
+	}
+	out = append(out, borderSt.Render(bot))
+	return strings.Join(out, "\n")
+}
+
+// Helper methods on RenderContext
+
+func (ctx *RenderContext) registerWidget(id string, kind WidgetKind, label string, opts []Option) *WidgetState {
+	if existing, ok := ctx.WidgetStates[id]; ok {
+		existing.Options = opts
+		if existing.Selected >= len(opts) && len(opts) > 0 {
+			existing.Selected = 0
+		}
+		ctx.Widgets = append(ctx.Widgets, existing)
+		return existing
+	}
+	w := &WidgetState{
+		ID:      id,
+		Kind:    kind,
+		Label:   label,
+		Options: opts,
+	}
+	ctx.WidgetStates[id] = w
+	ctx.Widgets = append(ctx.Widgets, w)
+	return w
+}
+
+func (ctx *RenderContext) isFocused(w *WidgetState) bool {
+	if ctx.FocusedIdx < 0 || ctx.FocusedIdx >= len(ctx.Widgets) {
+		return false
+	}
+	return ctx.Widgets[ctx.FocusedIdx] == w
+}
+
+type chartSeries struct {
+	name   string
+	values []float64
+}
+
+func (ctx *RenderContext) extractSeries(n Node, argIdx int, visited map[string]bool) []chartSeries {
+	if argIdx >= len(n.Args) {
+		return nil
+	}
+	arr := ctx.resolve(n.Args[argIdx], visited)
+	if arr.Kind != KindArray {
+		return nil
+	}
+	var out []chartSeries
+	for _, it := range arr.Items {
+		it = ctx.resolve(it, visited)
+		if it.Kind != KindCall || it.Name != "Series" {
+			continue
+		}
+		name := ctx.argStr(it, 0)
+		var vals []float64
+		if len(it.Args) > 1 {
+			vArr := ctx.resolve(it.Args[1], visited)
+			if vArr.Kind == KindArray {
+				for _, v := range vArr.Items {
+					v = ctx.resolve(v, visited)
+					if v.Kind == KindNumber {
+						vals = append(vals, v.Num)
+					} else {
+						vals = append(vals, 0)
+					}
+				}
+			}
+		}
+		out = append(out, chartSeries{name: name, values: vals})
+	}
+	return out
+}
+
+func (ctx *RenderContext) extractStringSlice(n Node, argIdx int, visited map[string]bool) []string {
+	if argIdx >= len(n.Args) {
+		return nil
+	}
+	arr := ctx.resolve(n.Args[argIdx], visited)
+	if arr.Kind != KindArray {
+		return nil
+	}
+	out := make([]string, 0, len(arr.Items))
+	for _, it := range arr.Items {
+		out = append(out, ctx.asString(it, visited))
+	}
+	return out
+}
+
+func (ctx *RenderContext) argStr(n Node, idx int) string {
+	if idx >= len(n.Args) {
+		return ""
+	}
+	return ctx.asString(n.Args[idx], make(map[string]bool))
+}
+
+func (ctx *RenderContext) argNum(n Node, idx int) float64 {
+	if idx >= len(n.Args) {
+		return 0
+	}
+	r := ctx.resolve(n.Args[idx], make(map[string]bool))
+	if r.Kind == KindNumber {
+		return r.Num
+	}
+	return 0
+}
+
+func (ctx *RenderContext) asString(n Node, visited map[string]bool) string {
+	n = ctx.resolve(n, visited)
+	switch n.Kind {
+	case KindString:
+		return n.Str
+	case KindNumber:
+		return formatNumber(n.Num)
+	case KindBool:
+		if n.Bool {
+			return "true"
+		}
+		return "false"
+	case KindNull:
+		return "null"
+	default:
+		return ""
+	}
+}
+
+func (ctx *RenderContext) nodeToFlatMap(n Node, visited map[string]bool) map[string]string {
+	n = ctx.resolve(n, visited)
+	if n.Kind != KindObject {
+		return nil
+	}
+	out := make(map[string]string, len(n.Fields))
+	for k, v := range n.Fields {
+		out[k] = ctx.asString(v, visited)
+	}
+	return out
+}
+
+func unionKeys(a, b map[string]string) []string {
+	seen := make(map[string]bool)
+	var keys []string
+	for k := range a {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for k := range b {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func formatNumber(v float64) string {
+	if v == float64(int64(v)) {
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 1 {
+		return string(r[:max])
+	}
+	return string(r[:max-1]) + "…"
+}
+
+func padBetween(parts []string, sep string) []string {
+	if len(parts) <= 1 {
+		return parts
+	}
+	out := make([]string, 0, len(parts)*2-1)
+	for i, p := range parts {
+		if i > 0 {
+			out = append(out, sep)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

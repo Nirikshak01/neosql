@@ -1,0 +1,115 @@
+package openuitui
+
+import (
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func TestParseStreamingPartialChunks(t *testing.T) {
+	chunks := []string{
+		`root = Stack([badge, stats, ch`,
+		"art])\n",
+		`badge = SourceBadge("demo", "sqlite", false)` + "\n",
+		`stats = StatRow([{"label": "Orders", "value": "600", "highlight": true}])` + "\n",
+		`chart = BarChart(["Hardware", "Audio"], [Series("Revenue", [58200, 44100])])`,
+	}
+
+	m := NewModel(80, 40)
+	// Chunk 1: incomplete root line
+	m.AppendChunk(chunks[0])
+	v1 := m.View()
+	if !strings.Contains(v1, "badge") {
+		t.Fatalf("expected partial root to show unresolved badge placeholder, got:\n%s", v1)
+	}
+
+	// Chunks 2-3: badge resolves while stats/chart still pending
+	m.AppendChunk(chunks[1] + chunks[2])
+	v2 := m.View()
+	if !strings.Contains(v2, "demo (sqlite)") {
+		t.Fatalf("expected resolved SourceBadge, got:\n%s", v2)
+	}
+
+	// Remaining chunks: full render
+	m.AppendChunk(chunks[3] + chunks[4])
+	v3 := m.View()
+	for _, want := range []string{"Orders", "600", "Hardware", "58200", "█"} {
+		if !strings.Contains(v3, want) {
+			t.Fatalf("expected %q in final render, got:\n%s", want, v3)
+		}
+	}
+}
+
+func TestRenderTableAndEditableTable(t *testing.T) {
+	src := `
+root = Stack([tbl, ed, details])
+tbl = Table([Col("Name", ["Alice", "Bob"]), Col("Total", [120, 45], "number")])
+ed = EditableTable("Edit customers", "demo", "customers", "id", ["id", "name"], [[1, "Alice"]])
+details = QueryDetails("demo", "SELECT * FROM customers", 4, 2, false)
+`
+	out := Render(Parse(src), 80)
+	for _, want := range []string{"┌", "Name", "Alice", "120", "Edit customers", "PK: id", "SQL [demo · 4ms · 2 rows]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in rendered output, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderLineChartAndDiagram(t *testing.T) {
+	src := `
+root = Stack([hdr, line, diag])
+hdr = CardHeader("Monthly Revenue", "2026")
+line = LineChart(["Jan", "Feb", "Mar"], [Series("USD", [100, 250, 400])])
+diag = Diagram(["┌orders┐", "┌customers┐"])
+`
+	out := Render(Parse(src), 80)
+	for _, want := range []string{"Monthly Revenue", "USD", "min 100", "max 400", "┌orders┐", "▼", "┌customers┐"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in rendered output, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestInteractiveSelectAndConfirmChange(t *testing.T) {
+	src := `
+root = Stack([pick, conf])
+pick = Form("db", Buttons([Button("Send", Action([]))]), [FormControl("Which one?", Select("pick_db", [SelectItem("pg", "Postgres"), SelectItem("sqlite", "SQLite")]))])
+conf = ConfirmChange("chg_1", "demo", "update", "customers", {"email": "old@x.com"}, {"email": "new@x.com"})
+`
+	m := NewModel(80, 40)
+	m.SetInput(src)
+	if !m.HasWidgets() {
+		t.Fatal("expected interactive widgets to be registered")
+	}
+
+	// Move down to SQLite in Select
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	var cmd tea.Cmd
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Select to emit InteractionMsg command")
+	}
+	msg := cmd()
+	im, ok := msg.(InteractionMsg)
+	if !ok {
+		t.Fatalf("expected InteractionMsg, got %T", msg)
+	}
+	if im.Kind != WidgetSelect || im.Value != "sqlite" {
+		t.Fatalf("expected select value sqlite, got %+v", im)
+	}
+
+	// Tab to Button, Tab to ConfirmChange
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	// Right arrow to Cancel, then Enter
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on ConfirmChange to emit InteractionMsg")
+	}
+	im2, ok := cmd().(InteractionMsg)
+	if !ok || im2.Kind != WidgetConfirmChange || im2.Value != "cancel" || im2.ChangeID != "chg_1" {
+		t.Fatalf("expected ConfirmChange cancel for chg_1, got %+v", im2)
+	}
+}
