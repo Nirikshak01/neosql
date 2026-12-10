@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${EMBER_REPO:-ember-db/ember}"
+REPO="${NEOSQL_REPO:-Nirikshak01/neosql-ui}"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -10,23 +10,23 @@ case "$ARCH" in
   *) echo "Unsupported arch: $ARCH"; exit 1 ;;
 esac
 
-VERSION="${EMBER_VERSION:-v0.1.0}"
-URL="https://github.com/${REPO}/releases/download/${VERSION}/ember_${VERSION#v}_${OS}_${ARCH}.tar.gz"
+VERSION="${NEOSQL_VERSION:-v0.1.0}"
+URL="https://github.com/${REPO}/releases/download/${VERSION}/neosql_${VERSION#v}_${OS}_${ARCH}.tar.gz"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-echo "Downloading ember ${VERSION} (${OS}/${ARCH})..."
-curl -fsSL "$URL" -o "$TMP/ember.tar.gz"
-tar -xzf "$TMP/ember.tar.gz" -C "$TMP"
+echo "Downloading neosql ${VERSION} (${OS}/${ARCH})..."
+curl -fsSL "$URL" -o "$TMP/neosql.tar.gz"
+tar -xzf "$TMP/neosql.tar.gz" -C "$TMP"
 
-INSTALL_DIR="${EMBER_INSTALL_DIR:-/usr/local/bin}"
+INSTALL_DIR="${NEOSQL_INSTALL_DIR:-/usr/local/bin}"
 if [ -w "$INSTALL_DIR" ]; then
-  mv "$TMP/ember" "$INSTALL_DIR/ember"
+  mv "$TMP/neosql" "$INSTALL_DIR/neosql"
 else
-  sudo mv "$TMP/ember" "$INSTALL_DIR/ember"
+  sudo mv "$TMP/neosql" "$INSTALL_DIR/neosql"
 fi
-chmod +x "$INSTALL_DIR/ember"
+chmod +x "$INSTALL_DIR/neosql"
 
-echo "Installed ember to $INSTALL_DIR/ember"
-echo "Run 'ember demo' to get started."
+echo "Installed neosql to $INSTALL_DIR/neosql"
+echo "Run 'neosql demo' to get started."

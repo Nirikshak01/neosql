@@ -7,10 +7,10 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/ember-db/ember/internal/agent"
-	"github.com/ember-db/ember/internal/connectors"
-	"github.com/ember-db/ember/internal/guard"
-	"github.com/ember-db/ember/internal/openuitui"
+	"github.com/Nirikshak01/neosql-ui/internal/agent"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/guard"
+	"github.com/Nirikshak01/neosql-ui/internal/openuitui"
 )
 
 type focusPane int
@@ -62,7 +62,7 @@ type sqlResultMsg struct {
 	err error
 }
 
-// Model is the root Bubble Tea model for the Ember terminal studio.
+// Model is the root Bubble Tea model for the NeoSQL terminal studio.
 type Model struct {
 	ctx        context.Context
 	reg        *connectors.Registry
@@ -123,7 +123,7 @@ type Model struct {
 	errMsg    string
 }
 
-// New creates a new Ember TUI Model for the active connector and optional agent.
+// New creates a new NeoSQL TUI Model for the active connector and optional agent.
 func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *agent.Agent, proposals *connectors.ProposalStore, readOnly bool) (Model, error) {
 	conn, err := reg.Get(sourceName)
 	if err != nil {
@@ -135,7 +135,7 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 	}
 
 	chatIn := textinput.New()
-	chatIn.Placeholder = "Ask Ember (OpenUI)…"
+	chatIn.Placeholder = "Ask NeoSQL (OpenUI)…"
 	chatIn.CharLimit = 500
 
 	filterIn := textinput.New()
@@ -997,7 +997,7 @@ func (m Model) aiEnabled() bool {
 
 func (m Model) startAgentPrompt(prompt string) (Model, tea.Cmd) {
 	if !m.aiEnabled() {
-		m.errMsg = "AI not configured: set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or use --offline)"
+		m.errMsg = "AI not configured: set NEOSQL_BASE_URL, NEOSQL_MODEL, NEOSQL_API_KEY (or use --offline)"
 		return m, nil
 	}
 	m.streaming = true

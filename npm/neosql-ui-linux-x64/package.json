@@ -1,0 +1,9 @@
+{
+  "name": "neosql-ui-linux-x64",
+  "version": "0.1.0",
+  "description": "Linux x64 binary for neosql-ui",
+  "license": "MIT",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "files": ["bin/neosql"]
+}

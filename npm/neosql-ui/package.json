@@ -1,0 +1,32 @@
+{
+  "name": "neosql-ui",
+  "version": "0.1.0",
+  "description": "Pure terminal database studio + OpenUI Lang renderer for Postgres, MySQL, SQLite, MongoDB, and CSV.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nirikshak01/neosql-ui.git"
+  },
+  "bin": {
+    "neosql": "bin/neosql.js",
+    "neosql-ui": "bin/neosql.js"
+  },
+  "files": [
+    "bin/neosql.js",
+    "install.js",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node install.js"
+  },
+  "optionalDependencies": {
+    "neosql-ui-linux-x64": "0.1.0",
+    "neosql-ui-linux-arm64": "0.1.0",
+    "neosql-ui-darwin-x64": "0.1.0",
+    "neosql-ui-darwin-arm64": "0.1.0",
+    "neosql-ui-win32-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

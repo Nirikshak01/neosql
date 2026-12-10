@@ -6,11 +6,11 @@ const fs = require("fs");
 const path = require("path");
 
 const PLATFORMS = {
-  "linux-x64": { pkg: "ember-db-linux-x64", bin: "bin/ember" },
-  "linux-arm64": { pkg: "ember-db-linux-arm64", bin: "bin/ember" },
-  "darwin-x64": { pkg: "ember-db-darwin-x64", bin: "bin/ember" },
-  "darwin-arm64": { pkg: "ember-db-darwin-arm64", bin: "bin/ember" },
-  "win32-x64": { pkg: "ember-db-win32-x64", bin: "bin/ember.exe" },
+  "linux-x64": { pkg: "neosql-ui-linux-x64", bin: "bin/neosql" },
+  "linux-arm64": { pkg: "neosql-ui-linux-arm64", bin: "bin/neosql" },
+  "darwin-x64": { pkg: "neosql-ui-darwin-x64", bin: "bin/neosql" },
+  "darwin-arm64": { pkg: "neosql-ui-darwin-arm64", bin: "bin/neosql" },
+  "win32-x64": { pkg: "neosql-ui-win32-x64", bin: "bin/neosql.exe" },
 };
 
 function resolveBinary() {
@@ -29,7 +29,7 @@ function resolveBinary() {
       return fallback;
     }
     console.error(
-      `Ember binary not found for ${key}. Try reinstalling ember-db or running 'node install.js'.`
+      `NeoSQL binary not found for ${key}. Try reinstalling neosql-ui or running 'node install.js'.`
     );
     process.exit(1);
   }

@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ember-db/ember/internal/guard"
+	"github.com/Nirikshak01/neosql-ui/internal/guard"
 )
 
 func setupDemoSQLite(t *testing.T) *SQLiteConnector {

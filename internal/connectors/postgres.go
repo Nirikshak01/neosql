@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ember-db/ember/internal/guard"
+	"github.com/Nirikshak01/neosql-ui/internal/guard"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

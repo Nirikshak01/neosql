@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 func (m Model) View() string {
@@ -73,8 +73,8 @@ func (m Model) renderLeftPane(w, h int) string {
 	var chatLines []string
 	if !m.aiEnabled() {
 		chatLines = append(chatLines, styleBold.Render("AI Assistant"))
-		chatLines = append(chatLines, styleMuted.Render(truncate("Set EMBER_BASE_URL,", innerW)))
-		chatLines = append(chatLines, styleMuted.Render(truncate("EMBER_MODEL, EMBER_API_KEY", innerW)))
+		chatLines = append(chatLines, styleMuted.Render(truncate("Set NEOSQL_BASE_URL,", innerW)))
+		chatLines = append(chatLines, styleMuted.Render(truncate("NEOSQL_MODEL, NEOSQL_API_KEY", innerW)))
 	} else {
 		modeLabel := m.ag.Config.Model
 		if m.ag.Config.Offline && !m.ag.Config.IsConfigured() {
@@ -404,7 +404,7 @@ func (m Model) renderOpenUITab(w, h int) string {
 		if m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline) {
 			return styleMuted.Render("Ask a question in the left AI prompt pane (press [Tab] to focus) to render live OpenUI charts, tables, and diffs here.")
 		}
-		return styleMuted.Render("OpenUI Canvas — Set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or run `ember demo --offline`) to stream OpenUI Lang widgets.")
+		return styleMuted.Render("OpenUI Canvas — Set NEOSQL_BASE_URL, NEOSQL_MODEL, NEOSQL_API_KEY (or run `neosql demo --offline`) to stream OpenUI Lang widgets.")
 	}
 	return m.openui.View()
 }
@@ -433,7 +433,7 @@ func (m Model) renderDiffModal() string {
 
 func (m Model) renderHelpModal() string {
 	help := []string{
-		styleAccent.Render("Ember Terminal Studio — Keyboard Shortcuts"),
+		styleAccent.Render("NeoSQL Terminal Studio — Keyboard Shortcuts"),
 		"",
 		styleBold.Render("Global"),
 		"  [1-4]        Switch tabs (Table / Relations / SQL / OpenUI)",

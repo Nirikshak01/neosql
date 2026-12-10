@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="ember — Pure Terminal Database Studio + OpenUI" width="100%" />
+  <img src="assets/banner.svg" alt="neosql-ui — Pure Terminal Database Studio + OpenUI" width="100%" />
 </p>
 
-# ember
+# neosql (`neosql-ui`)
 
 **One command. Any database. Pure terminal studio + OpenUI.**
 
-`ember` is a single static Go binary (`CGO_ENABLED=0`, installable with `npx ember-db`) that attaches to **PostgreSQL, MySQL, SQLite, MongoDB, or CSV** and launches a clean, keyboard-first **Terminal UI (TUI)** directly in your terminal — zero browser, zero HTTP server. Works 100% offline with **no LLM configured**; when you export an OpenAI-compatible model, an optional split-pane AI chat streams **OpenUI Lang** into interactive terminal tables, charts, ER diagrams, and diff confirmations.
+`neosql` (`neosql-ui` on npm) is a single static Go binary (`CGO_ENABLED=0`) that attaches to **PostgreSQL, MySQL, SQLite, MongoDB, or CSV** and launches a clean, keyboard-first **Terminal UI (TUI)** directly in your terminal — zero browser, zero HTTP server. Works 100% offline with **no LLM configured**; when you export an OpenAI-compatible model, an optional split-pane AI chat streams **OpenUI Lang** into interactive terminal tables, charts, ER diagrams, and diff confirmations.
 
 ---
 
@@ -14,20 +14,22 @@
 
 ```bash
 # Attach directly to Postgres, MySQL, SQLite, MongoDB, or CSV in your terminal
-npx ember-db postgres://user:pass@localhost:5432/mydb
+npx neosql-ui postgres://user:pass@localhost:5432/mydb
+npx neosql-ui ./store.db
 
 # Or launch the zero-config seeded shop database
-npx ember-db demo
+npx neosql-ui demo
 
 # With offline demo AI OpenUI screens (no API key required)
-npx ember-db demo --offline
+npx neosql-ui demo --offline
 ```
 
-Install globally if you prefer:
+Install globally for the short `neosql` command:
 
 ```bash
-npm i -g ember-db
-ember postgres://user:pass@localhost:5432/mydb
+npm i -g neosql-ui
+neosql ./store.db
+neosql postgres://user:pass@localhost:5432/mydb
 ```
 
 ---
@@ -36,7 +38,7 @@ ember postgres://user:pass@localhost:5432/mydb
 
 - **Split-Pane Layout:** Left pane (~30%, collapsible with `b`) shows your connected source, tables/collections with row counts, and optional AI chat. Right pane (~70%) hosts four keyboard-driven tabs:
   - **`[1] Table`:** Paginated 50-row grid, column `PK*` / `FK→` badges, sort (`s`), filter (`/`), inline edit (`e`), add row (`a`), delete row (`d`) → `N changes pending` → Before/After diff overlay (`v`) → PK-scoped `Apply` (`y`) or `Undo` (`u`), FK jump (`g` / `Enter`), and `Referenced by` child table counts.
-  - **`[2] Relations`:** Clean Unicode box-and-arrow ER diagram (`┌orders┐ ──customer_id──▶ ┌customers┐`) built from `Schema()` foreign keys; arrow-key navigable + `Enter` opens the table. (For MongoDB, collections are listed with no inferred joins.)
+  - **`[2] Relations`:** Clean Unicode box-and-arrow ER diagram (`┌orders┐ ──customer_id──▶ ┌customers┐`) built from `Schema()` foreign keys; arrow-key navigable + `Enter` opens source table (`o` opens target table). (For MongoDB, collections are listed with no inferred joins.)
   - **`[3] SQL`:** Read-only SQL editor (`i`) with query history (`↑`/`↓`), guarded by `internal/guard`, plus CSV (`x`) / JSON (`X`) export.
   - **`[4] OpenUI`:** Streaming OpenUI Lang terminal renderer supporting `Stack`, `Card`, `StatRow`, `Table`/`Col`, `EditableTable`, `BarChart` (`█` bars), `LineChart`, `PieChart`, `ConfirmChange`, `Form`/`Select`/`RadioGroup`/`Button`, `QueryDetails`, and box-and-arrow diagrams.
 
@@ -48,6 +50,7 @@ ember postgres://user:pass@localhost:5432/mydb
 | --- | --- |
 | `1` – `4` | Switch tabs (`Table` / `Relations` / `SQL` / `OpenUI`) |
 | `Tab` / `Shift+Tab` | Cycle focus (Tables Tree → AI Chat → Right Pane) |
+| `c` | Focus AI Chat prompt (when AI enabled) |
 | `b` | Collapse / expand left pane |
 | `↑↓←→` or `hjkl` | Navigate grid cells / tree / OpenUI widgets |
 | `n` / `p` | Next / previous 50-row page |
@@ -74,13 +77,13 @@ ember postgres://user:pass@localhost:5432/mydb
 ## Optional AI Configuration
 
 ```bash
-export EMBER_BASE_URL=https://api.openai.com/v1
-export EMBER_MODEL=gpt-4o-mini
-export EMBER_API_KEY=sk-...
-npx ember-db postgres://user:pass@localhost:5432/shop
+export NEOSQL_BASE_URL=https://api.openai.com/v1
+export NEOSQL_MODEL=gpt-4o-mini
+export NEOSQL_API_KEY=sk-...
+neosql ./store.db
 ```
 
-Offline canned demo mode is isolated to `ember demo --offline`.
+Offline canned demo mode is isolated to `neosql demo --offline`.
 
 ---
 
@@ -88,11 +91,11 @@ Offline canned demo mode is isolated to `ember demo --offline`.
 
 | Command | Purpose |
 | --- | --- |
-| `ember <database-url>` | Launch TUI for `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
-| `ember demo [--offline]` | Launch TUI with seeded ~2,050-row SQLite shop database |
-| `ember connect <dsn>` | Save a named connection |
-| `ember ask "SELECT ..." --format table\|json\|ui` | Run queries or OpenUI prompts from stdout |
-| `ember mcp` | Run stdio MCP server (`list_sources`, `describe`, `query`, `propose_change`) |
+| `neosql <database-url>` | Launch TUI for `postgres://`, `mysql://`, `sqlite:`, `mongodb://`, or `.csv` |
+| `neosql demo [--offline]` | Launch TUI with seeded ~2,050-row SQLite shop database |
+| `neosql connect <dsn>` | Save a named connection |
+| `neosql ask "SELECT ..." --format table\|json\|ui` | Run queries or OpenUI prompts from stdout |
+| `neosql mcp` | Run stdio MCP server (`list_sources`, `describe`, `query`, `propose_change`) |
 
 ---
 

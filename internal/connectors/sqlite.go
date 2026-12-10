@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ember-db/ember/internal/guard"
+	"github.com/Nirikshak01/neosql-ui/internal/guard"
 	_ "modernc.org/sqlite"
 )
 
@@ -38,7 +38,7 @@ func NewSQLiteConnector(name, dsn string, readOnly bool) (*SQLiteConnector, erro
 
 	if dsn == ":memory:" {
 		id := randomHex(6)
-		rwDSN = fmt.Sprintf("file:ember_mem_%s?mode=memory&cache=shared", id)
+		rwDSN = fmt.Sprintf("file:neosql_mem_%s?mode=memory&cache=shared", id)
 		roDSN = rwDSN
 	}
 

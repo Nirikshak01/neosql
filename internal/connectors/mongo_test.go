@@ -7,9 +7,12 @@ import (
 )
 
 func TestMongoConnector_Contract(t *testing.T) {
-	dsn := os.Getenv("EMBER_TEST_MONGO_DSN")
+	dsn := os.Getenv("NEOSQL_TEST_MONGO_DSN")
 	if dsn == "" {
-		t.Skip("EMBER_TEST_MONGO_DSN not set; skipping MongoDB integration test")
+		dsn = os.Getenv("EMBER_TEST_MONGO_DSN")
+	}
+	if dsn == "" {
+		t.Skip("NEOSQL_TEST_MONGO_DSN not set; skipping MongoDB integration test")
 	}
 
 	ctx := context.Background()

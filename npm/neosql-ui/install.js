@@ -8,11 +8,11 @@ const { execFileSync } = require("child_process");
 const pkg = require("./package.json");
 
 const MAP = {
-  "linux-x64": { pkg: "ember-db-linux-x64", bin: "ember", os: "linux", arch: "amd64", ext: "tar.gz" },
-  "linux-arm64": { pkg: "ember-db-linux-arm64", bin: "ember", os: "linux", arch: "arm64", ext: "tar.gz" },
-  "darwin-x64": { pkg: "ember-db-darwin-x64", bin: "ember", os: "darwin", arch: "amd64", ext: "tar.gz" },
-  "darwin-arm64": { pkg: "ember-db-darwin-arm64", bin: "ember", os: "darwin", arch: "arm64", ext: "tar.gz" },
-  "win32-x64": { pkg: "ember-db-win32-x64", bin: "ember.exe", os: "windows", arch: "amd64", ext: "zip" },
+  "linux-x64": { pkg: "neosql-ui-linux-x64", bin: "neosql", os: "linux", arch: "amd64", ext: "tar.gz" },
+  "linux-arm64": { pkg: "neosql-ui-linux-arm64", bin: "neosql", os: "linux", arch: "arm64", ext: "tar.gz" },
+  "darwin-x64": { pkg: "neosql-ui-darwin-x64", bin: "neosql", os: "darwin", arch: "amd64", ext: "tar.gz" },
+  "darwin-arm64": { pkg: "neosql-ui-darwin-arm64", bin: "neosql", os: "darwin", arch: "arm64", ext: "tar.gz" },
+  "win32-x64": { pkg: "neosql-ui-win32-x64", bin: "neosql.exe", os: "windows", arch: "amd64", ext: "zip" },
 };
 
 const key = `${process.platform}-${process.arch}`;
@@ -30,7 +30,7 @@ const outDir = path.join(__dirname, "dist-bin");
 const outBin = path.join(outDir, target.bin);
 if (fs.existsSync(outBin)) process.exit(0);
 
-const url = `https://github.com/Nirikshak01/ember/releases/download/v${pkg.version}/ember_${pkg.version}_${target.os}_${target.arch}.${target.ext}`;
+const url = `https://github.com/Nirikshak01/neosql-ui/releases/download/v${pkg.version}/neosql_${pkg.version}_${target.os}_${target.arch}.${target.ext}`;
 
 function download(u, dest, redirects = 0) {
   return new Promise((resolve, reject) => {
@@ -53,7 +53,7 @@ function download(u, dest, redirects = 0) {
 
 (async () => {
   fs.mkdirSync(outDir, { recursive: true });
-  const archive = path.join(outDir, `ember.${target.ext}`);
+  const archive = path.join(outDir, `neosql.${target.ext}`);
   try {
     await download(url, archive);
     if (target.ext === "tar.gz") {
@@ -68,6 +68,6 @@ function download(u, dest, redirects = 0) {
     fs.chmodSync(outBin, 0o755);
     fs.unlinkSync(archive);
   } catch (err) {
-    console.warn(`ember-db: fallback download skipped (${err.message})`);
+    console.warn(`neosql-ui: fallback download skipped (${err.message})`);
   }
 })();

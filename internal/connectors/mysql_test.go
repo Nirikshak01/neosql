@@ -7,9 +7,12 @@ import (
 )
 
 func TestMySQLConnector_Contract(t *testing.T) {
-	dsn := os.Getenv("EMBER_TEST_MYSQL_DSN")
+	dsn := os.Getenv("NEOSQL_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("EMBER_TEST_MYSQL_DSN not set; skipping MySQL integration test")
+		dsn = os.Getenv("EMBER_TEST_MYSQL_DSN")
+	}
+	if dsn == "" {
+		t.Skip("NEOSQL_TEST_MYSQL_DSN not set; skipping MySQL integration test")
 	}
 
 	ctx := context.Background()

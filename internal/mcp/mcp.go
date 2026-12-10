@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ember-db/ember/internal/agent"
+	"github.com/Nirikshak01/neosql-ui/internal/agent"
 )
 
 type Server struct {
@@ -77,7 +77,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) rpcResponse {
 					"tools": map[string]any{},
 				},
 				"serverInfo": map[string]any{
-					"name":    "ember",
+					"name":    "neosql",
 					"version": "0.1.0",
 				},
 			},

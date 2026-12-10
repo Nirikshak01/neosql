@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/ember-db/ember/demo"
-	"github.com/ember-db/ember/internal/agent"
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/demo"
+	"github.com/Nirikshak01/neosql-ui/internal/agent"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 func setupDemoModel(t *testing.T) Model {

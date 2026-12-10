@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 func TestToolDefinitions_NoApplyTool(t *testing.T) {

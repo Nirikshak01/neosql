@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 const MaxToolSteps = 8
@@ -22,15 +22,17 @@ type LLMConfig struct {
 	Model     string
 	APIKeyEnv string
 	APIKey    string // optional direct override (e.g. from settings drawer)
-	Offline   bool   // only true when `ember demo --offline` is explicitly passed
+	Offline   bool   // only true when `neosql demo --offline` is explicitly passed
 }
 
 func (c LLMConfig) ResolveKey() string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
-	if v := os.Getenv("EMBER_API_KEY"); v != "" {
-		return v
+	for _, env := range []string{"NEOSQL_API_KEY", "EMBER_API_KEY"} {
+		if v := os.Getenv(env); v != "" {
+			return v
+		}
 	}
 	if c.APIKeyEnv != "" {
 		if v := os.Getenv(c.APIKeyEnv); v != "" {
@@ -86,14 +88,18 @@ type Agent struct {
 
 func NewAgent(runner *ToolRunner, cfg LLMConfig) *Agent {
 	if cfg.BaseURL == "" {
-		if v := os.Getenv("EMBER_BASE_URL"); v != "" {
+		if v := os.Getenv("NEOSQL_BASE_URL"); v != "" {
+			cfg.BaseURL = v
+		} else if v := os.Getenv("EMBER_BASE_URL"); v != "" {
 			cfg.BaseURL = v
 		} else {
 			cfg.BaseURL = "https://api.openai.com/v1"
 		}
 	}
 	if cfg.Model == "" {
-		if v := os.Getenv("EMBER_MODEL"); v != "" {
+		if v := os.Getenv("NEOSQL_MODEL"); v != "" {
+			cfg.Model = v
+		} else if v := os.Getenv("EMBER_MODEL"); v != "" {
 			cfg.Model = v
 		} else {
 			cfg.Model = "gpt-4o-mini"
@@ -115,7 +121,7 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 		return a.runOfflineFallback(ctx, source, prompt, emit)
 	}
 	if apiKey == "" && !isLocal {
-		err := fmt.Errorf("no LLM model configured: set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or use flags)")
+		err := fmt.Errorf("no LLM model configured: set NEOSQL_BASE_URL, NEOSQL_MODEL, NEOSQL_API_KEY (or use flags)")
 		emit(StreamEvent{Type: "error", Content: err.Error()})
 		return "", err
 	}

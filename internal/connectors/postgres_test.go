@@ -7,9 +7,12 @@ import (
 )
 
 func TestPostgresConnector_Contract(t *testing.T) {
-	dsn := os.Getenv("EMBER_TEST_POSTGRES_DSN")
+	dsn := os.Getenv("NEOSQL_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("EMBER_TEST_POSTGRES_DSN not set; skipping Postgres integration test")
+		dsn = os.Getenv("EMBER_TEST_POSTGRES_DSN")
+	}
+	if dsn == "" {
+		t.Skip("NEOSQL_TEST_POSTGRES_DSN not set; skipping Postgres integration test")
 	}
 
 	ctx := context.Background()

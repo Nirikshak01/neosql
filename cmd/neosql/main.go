@@ -12,11 +12,11 @@ import (
 	"text/tabwriter"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/ember-db/ember/demo"
-	"github.com/ember-db/ember/internal/agent"
-	"github.com/ember-db/ember/internal/connectors"
-	"github.com/ember-db/ember/internal/mcp"
-	"github.com/ember-db/ember/internal/tui"
+	"github.com/Nirikshak01/neosql-ui/demo"
+	"github.com/Nirikshak01/neosql-ui/internal/agent"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/mcp"
+	"github.com/Nirikshak01/neosql-ui/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -39,23 +39,23 @@ var (
 
 func main() {
 	rootCmd := &cobra.Command{
-		Use:     "ember [database-url]",
+		Use:     "neosql [database-url]",
 		Version: version,
 		Short:   "Pure terminal database studio + OpenUI Lang renderer",
-		Long:    "Ember is a clean, keyboard-first terminal database studio for Postgres, MySQL, SQLite, MongoDB, and CSV with an optional OpenUI AI pane.",
+		Long:    "NeoSQL (neosql-ui) is a clean, keyboard-first terminal database studio for Postgres, MySQL, SQLite, MongoDB, and CSV with an optional OpenUI AI pane.",
 		Args:    cobra.MaximumNArgs(1),
 		RunE:    runRoot,
 	}
 
-	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("EMBER_BASE_URL", "https://api.openai.com/v1"), "OpenAI-compatible API base URL")
-	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("EMBER_MODEL", "gpt-4o-mini"), "Model ID")
+	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("NEOSQL_BASE_URL", envOrDefault("EMBER_BASE_URL", "https://api.openai.com/v1")), "OpenAI-compatible API base URL")
+	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("NEOSQL_MODEL", envOrDefault("EMBER_MODEL", "gpt-4o-mini")), "Model ID")
 	rootCmd.PersistentFlags().StringVar(&flagAPIKeyEnv, "api-key-env", "OPENAI_API_KEY", "Environment variable holding the LLM API key")
 	rootCmd.PersistentFlags().BoolVar(&flagNoSamples, "no-samples", false, "Do not send sample rows to the LLM")
 	rootCmd.PersistentFlags().BoolVar(&flagReadOnly, "read-only", false, "Disable all write/apply operations globally")
 
 	demoCmd := &cobra.Command{
 		Use:   "demo",
-		Short: "Launch Ember TUI with a seeded SQLite shop database (zero config)",
+		Short: "Launch NeoSQL TUI with a seeded SQLite shop database (zero config)",
 		RunE:  runDemo,
 	}
 	demoCmd.Flags().BoolVar(&flagOffline, "offline", false, "Enable offline demo AI mode (no LLM key required)")
@@ -105,12 +105,12 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
-func emberDataDir() (string, error) {
+func neosqlDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(home, ".ember")
+	dir := filepath.Join(home, ".neosql")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -134,7 +134,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 
 	sources, _ := loadSavedSources()
 	if len(sources) == 0 {
-		fmt.Println("Welcome to ember — Pure Terminal Database Studio + OpenUI.")
+		fmt.Println("Welcome to neosql — Pure Terminal Database Studio + OpenUI.")
 		fmt.Print("Paste a database URL / CSV path (or press Enter for zero-config demo): ")
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
@@ -152,7 +152,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	defer reg.CloseAll()
 	list := reg.List()
 	if len(list) == 0 {
-		return fmt.Errorf("no sources connected; run `ember <database-url>` or `ember demo`")
+		return fmt.Errorf("no sources connected; run `neosql <database-url>` or `neosql demo`")
 	}
 	return launchTUI(ctx, reg, list[0].Name)
 }
@@ -183,7 +183,7 @@ func runDemo(cmd *cobra.Command, args []string) error {
 	reg := connectors.NewRegistry()
 	defer reg.CloseAll()
 
-	dataDir, err := emberDataDir()
+	dataDir, err := neosqlDataDir()
 	if err != nil {
 		return err
 	}
@@ -375,7 +375,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 }
 
 func sourcesFilePath() (string, error) {
-	dir, err := emberDataDir()
+	dir, err := neosqlDataDir()
 	if err != nil {
 		return "", err
 	}

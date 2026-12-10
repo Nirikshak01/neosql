@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 const pageSize = 50
@@ -163,7 +163,7 @@ func exportQueryResult(res *connectors.QueryResult, format string) (string, erro
 		return "", fmt.Errorf("no query result to export")
 	}
 	ts := time.Now().Format("20060102-150405")
-	name := fmt.Sprintf("ember-export-%s.%s", ts, format)
+	name := fmt.Sprintf("neosql-export-%s.%s", ts, format)
 	path := filepath.Join(".", name)
 
 	if format == "json" {

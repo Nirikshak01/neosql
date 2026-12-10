@@ -12,9 +12,9 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: ember
-          POSTGRES_PASSWORD: ember_test_password
-          POSTGRES_DB: ember_test
+          POSTGRES_USER: neosql
+          POSTGRES_PASSWORD: neosql_test_password
+          POSTGRES_DB: neosql_test
         ports:
           - 5432:5432
         options: >-
@@ -25,12 +25,12 @@ jobs:
       mysql:
         image: mysql:8.0
         env:
-          MYSQL_ROOT_PASSWORD: ember_test_password
-          MYSQL_DATABASE: ember_test
+          MYSQL_ROOT_PASSWORD: neosql_test_password
+          MYSQL_DATABASE: neosql_test
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping -h localhost -pember_test_password"
+          --health-cmd="mysqladmin ping -h localhost -pneosql_test_password"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
@@ -52,16 +52,16 @@ jobs:
 
       - name: Run Go unit & real DB integration tests (Postgres, MySQL, MongoDB)
         env:
-          EMBER_TEST_POSTGRES_DSN: postgres://ember:ember_test_password@localhost:5432/ember_test?sslmode=disable
-          EMBER_TEST_MYSQL_DSN: mysql://root:ember_test_password@127.0.0.1:3306/ember_test
-          EMBER_TEST_MONGO_DSN: mongodb://127.0.0.1:27017/ember_test
+          NEOSQL_TEST_POSTGRES_DSN: postgres://neosql:neosql_test_password@localhost:5432/neosql_test?sslmode=disable
+          NEOSQL_TEST_MYSQL_DSN: mysql://root:neosql_test_password@127.0.0.1:3306/neosql_test
+          NEOSQL_TEST_MONGO_DSN: mongodb://127.0.0.1:27017/neosql_test
         run: |
           go test -v ./internal/...
 
       - name: Build static binary & check size (< 25 MB)
         run: |
-          CGO_ENABLED=0 go build -ldflags="-s -w" -o ember ./cmd/ember
-          SIZE=$(stat -c%s ember)
+          CGO_ENABLED=0 go build -ldflags="-s -w" -o neosql ./cmd/neosql
+          SIZE=$(stat -c%s neosql)
           echo "Binary size: $SIZE bytes"
           test "$SIZE" -lt 26214400
 
@@ -72,18 +72,18 @@ jobs:
           - os: ubuntu-latest
             goos: linux
             goarch: amd64
-            npm_pkg: ember-db-linux-x64
-            bin: ember
+            npm_pkg: neosql-ui-linux-x64
+            bin: neosql
           - os: macos-latest
             goos: darwin
             goarch: arm64
-            npm_pkg: ember-db-darwin-arm64
-            bin: ember
+            npm_pkg: neosql-ui-darwin-arm64
+            bin: neosql
           - os: windows-latest
             goos: windows
             goarch: amd64
-            npm_pkg: ember-db-win32-x64
-            bin: ember.exe
+            npm_pkg: neosql-ui-win32-x64
+            bin: neosql.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -97,14 +97,15 @@ jobs:
         shell: bash
         run: |
           mkdir -p "npm/${{ matrix.npm_pkg }}/bin"
-          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -ldflags="-s -w" -o "npm/${{ matrix.npm_pkg }}/bin/${{ matrix.bin }}" ./cmd/ember
-      - name: Test npx ember-db --version
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -ldflags="-s -w" -o "npm/${{ matrix.npm_pkg }}/bin/${{ matrix.bin }}" ./cmd/neosql
+      - name: Test npx neosql-ui --version
         shell: bash
         run: |
-          mkdir -p /tmp/ember-npm-test
-          cd /tmp/ember-npm-test
+          mkdir -p /tmp/neosql-npm-test
+          cd /tmp/neosql-npm-test
           npm init -y
           npm pack "$GITHUB_WORKSPACE/npm/${{ matrix.npm_pkg }}"
-          npm pack "$GITHUB_WORKSPACE/npm/ember-db"
+          npm pack "$GITHUB_WORKSPACE/npm/neosql-ui"
           npm install --ignore-scripts --omit=optional --no-audit --no-fund ./*.tgz
-          npx ember-db --version
+          npx neosql-ui --version
+          npx neosql --version

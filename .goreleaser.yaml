@@ -1,11 +1,11 @@
 version: 2
 
-project_name: ember
+project_name: neosql
 
 builds:
-  - id: ember
-    main: ./cmd/ember
-    binary: ember
+  - id: neosql
+    main: ./cmd/neosql
+    binary: neosql
     env:
       - CGO_ENABLED=0
     goos:

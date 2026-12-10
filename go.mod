@@ -1,4 +1,4 @@
-module github.com/ember-db/ember
+module github.com/Nirikshak01/neosql-ui
 
 go 1.27.4
 

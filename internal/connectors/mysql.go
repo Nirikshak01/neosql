@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ember-db/ember/internal/guard"
+	"github.com/Nirikshak01/neosql-ui/internal/guard"
 	_ "github.com/go-sql-driver/mysql"
 )
 

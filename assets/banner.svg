@@ -11,8 +11,8 @@
     <circle cx="46" cy="46" r="9" fill="#FF5A1F" opacity="0.25"/>
     <circle cx="46" cy="46" r="5" fill="#FF5A1F"/>
   </g>
-  <text x="220" y="122" fill="#F3F3F6" font-family="'Space Grotesk', system-ui, sans-serif" font-size="64" font-weight="700" letter-spacing="-2">ember</text>
-  <text x="222" y="162" fill="#8E8EA0" font-family="'Space Grotesk', system-ui, sans-serif" font-size="22" font-weight="400">Talk to any data. Get the right screen.</text>
-  <rect x="708" y="96" width="164" height="44" rx="10" fill="#13131A" stroke="#FF5A1F"/>
-  <text x="790" y="124" text-anchor="middle" fill="#FF5A1F" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="600">$ ember demo</text>
+  <text x="220" y="122" fill="#F3F3F6" font-family="'Space Grotesk', system-ui, sans-serif" font-size="64" font-weight="700" letter-spacing="-2">neosql</text>
+  <text x="222" y="162" fill="#8E8EA0" font-family="'Space Grotesk', system-ui, sans-serif" font-size="22" font-weight="400">Pure Terminal Database Studio + OpenUI.</text>
+  <rect x="692" y="96" width="188" height="44" rx="10" fill="#13131A" stroke="#FF5A1F"/>
+  <text x="786" y="124" text-anchor="middle" fill="#FF5A1F" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="600">$ neosql demo</text>
 </svg>

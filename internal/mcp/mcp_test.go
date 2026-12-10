@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ember-db/ember/internal/agent"
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/agent"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 func TestMCP_ToolsListAndCall(t *testing.T) {

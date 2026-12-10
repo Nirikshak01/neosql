@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/ember-db/ember/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 )
 
 // ToolDef matches the OpenAI Chat Completions function tool schema.
