@@ -220,7 +220,7 @@ func launchTUI(ctx context.Context, reg *connectors.Registry, sourceName string)
 	if err != nil {
 		return err
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err = p.Run()
 	return err
 }

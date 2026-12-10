@@ -41,6 +41,9 @@ type WidgetState struct {
 	Target   string
 }
 
+// QueryExecutor executes a live read-only query referenced by OpenUI Query() calls.
+type QueryExecutor func(source, statement string) (map[string]any, error)
+
 // RenderContext holds state during a single render pass.
 type RenderContext struct {
 	Program      *Program
@@ -48,6 +51,9 @@ type RenderContext struct {
 	FocusedIdx   int
 	WidgetStates map[string]*WidgetState
 	Widgets      []*WidgetState
+	QueryFn      QueryExecutor
+	QueryCache   map[string]Node
+	Locals       map[string]Node
 }
 
 // Render renders a parsed Program to a Lip Gloss string for the given terminal width.
@@ -94,7 +100,13 @@ func RenderWithContext(ctx *RenderContext) string {
 }
 
 func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
-	if n.Kind == KindRef {
+	switch n.Kind {
+	case KindRef:
+		if ctx.Locals != nil {
+			if localVal, ok := ctx.Locals[n.Name]; ok {
+				return ctx.resolve(localVal, visited)
+			}
+		}
 		if visited[n.Name] {
 			return Node{Kind: KindNull}
 		}
@@ -104,46 +116,172 @@ func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
 			delete(visited, n.Name)
 			return res
 		}
-		// Support dot member access and array plucking (e.g., data.rows.category or item.name)
-		if dot := strings.IndexByte(n.Name, '.'); dot > 0 {
-			baseName := n.Name[:dot]
-			rest := strings.Split(n.Name[dot+1:], ".")
-			if base, ok := ctx.Program.Bindings[baseName]; ok && !visited[baseName] {
-				visited[baseName] = true
-				cur := ctx.resolve(base, visited)
-				delete(visited, baseName)
-				for _, field := range rest {
-					if cur.Kind == KindObject {
-						if f, ok := cur.Fields[field]; ok {
-							cur = ctx.resolve(f, visited)
-						} else {
-							return Node{Kind: KindNull}
-						}
-					} else if cur.Kind == KindArray {
-						plucked := make([]Node, 0, len(cur.Items))
-						for _, item := range cur.Items {
-							item = ctx.resolve(item, visited)
-							if item.Kind == KindObject {
-								if f, ok := item.Fields[field]; ok {
-									plucked = append(plucked, ctx.resolve(f, visited))
-								}
-							}
-						}
-						cur = Node{Kind: KindArray, Items: plucked}
-					} else {
-						return Node{Kind: KindNull}
-					}
-				}
-				return cur
-			}
-		}
-	}
-	if n.Kind == KindVarRef {
+	case KindVarRef:
 		if target, ok := ctx.Program.Vars[n.Name]; ok {
 			return target
 		}
+	case KindMember:
+		if n.Target == nil {
+			return Node{Kind: KindNull}
+		}
+		cur := ctx.resolve(*n.Target, visited)
+		if cur.Kind == KindObject {
+			if f, ok := cur.Fields[n.Name]; ok {
+				return ctx.resolve(f, visited)
+			}
+			return Node{Kind: KindNull}
+		}
+		if cur.Kind == KindArray {
+			plucked := make([]Node, 0, len(cur.Items))
+			for _, item := range cur.Items {
+				item = ctx.resolve(item, visited)
+				if item.Kind == KindObject {
+					if f, ok := item.Fields[n.Name]; ok {
+						plucked = append(plucked, ctx.resolve(f, visited))
+					}
+				}
+			}
+			return Node{Kind: KindArray, Items: plucked}
+		}
+		return Node{Kind: KindNull}
+	case KindIndex:
+		if n.Target == nil || n.Index == nil {
+			return Node{Kind: KindNull}
+		}
+		arr := ctx.resolve(*n.Target, visited)
+		idxNode := ctx.resolve(*n.Index, visited)
+		if arr.Kind == KindArray && idxNode.Kind == KindNumber {
+			idx := int(idxNode.Num)
+			if idx >= 0 && idx < len(arr.Items) {
+				return ctx.resolve(arr.Items[idx], visited)
+			}
+		}
+		return Node{Kind: KindNull}
+	case KindBinOp:
+		if n.Left != nil && n.Right != nil {
+			l := ctx.resolve(*n.Left, visited)
+			r := ctx.resolve(*n.Right, visited)
+			return evalBinary(n.Op, l, r)
+		}
+	case KindCall:
+		switch n.Name {
+		case "Query":
+			return ctx.evalQueryCall(n, visited)
+		case "@Count":
+			if len(n.Args) > 0 {
+				arr := ctx.resolve(n.Args[0], visited)
+				if arr.Kind == KindArray {
+					return Node{Kind: KindNumber, Num: float64(len(arr.Items))}
+				}
+			}
+			return Node{Kind: KindNumber, Num: 0}
+		case "@Each":
+			if len(n.Args) >= 3 {
+				arr := ctx.resolve(n.Args[0], visited)
+				varName := ctx.asString(n.Args[1], visited)
+				if arr.Kind == KindArray && varName != "" {
+					if ctx.Locals == nil {
+						ctx.Locals = make(map[string]Node)
+					}
+					prev, hadPrev := ctx.Locals[varName]
+					out := make([]Node, 0, len(arr.Items))
+					for _, item := range arr.Items {
+						ctx.Locals[varName] = item
+						out = append(out, ctx.resolve(n.Args[2], visited))
+					}
+					if hadPrev {
+						ctx.Locals[varName] = prev
+					} else {
+						delete(ctx.Locals, varName)
+					}
+					return Node{Kind: KindArray, Items: out}
+				}
+			}
+		}
 	}
 	return n
+}
+
+func (ctx *RenderContext) evalQueryCall(n Node, visited map[string]bool) Node {
+	var def Node
+	if len(n.Args) > 2 {
+		def = ctx.resolve(n.Args[2], visited)
+	}
+	if ctx.QueryFn == nil || len(n.Args) < 2 {
+		return def
+	}
+	toolName := ctx.asString(n.Args[0], visited)
+	if toolName != "query" {
+		return def
+	}
+	argsObj := ctx.resolve(n.Args[1], visited)
+	if argsObj.Kind != KindObject {
+		return def
+	}
+	src := ctx.asString(argsObj.Fields["source"], visited)
+	stmt := ctx.asString(argsObj.Fields["statement"], visited)
+	if stmt == "" {
+		return def
+	}
+	cacheKey := src + "\x00" + stmt
+	if ctx.QueryCache != nil {
+		if cached, ok := ctx.QueryCache[cacheKey]; ok {
+			return cached
+		}
+	}
+	resMap, err := ctx.QueryFn(src, stmt)
+	if err != nil || resMap == nil {
+		return def
+	}
+	node := anyToNode(resMap)
+	if ctx.QueryCache == nil {
+		ctx.QueryCache = make(map[string]Node)
+	}
+	ctx.QueryCache[cacheKey] = node
+	return node
+}
+
+func anyToNode(v any) Node {
+	switch x := v.(type) {
+	case nil:
+		return Node{Kind: KindNull}
+	case bool:
+		return Node{Kind: KindBool, Bool: x}
+	case int:
+		return Node{Kind: KindNumber, Num: float64(x)}
+	case int64:
+		return Node{Kind: KindNumber, Num: float64(x)}
+	case float64:
+		return Node{Kind: KindNumber, Num: x}
+	case string:
+		return Node{Kind: KindString, Str: x}
+	case []string:
+		items := make([]Node, len(x))
+		for i, s := range x {
+			items[i] = Node{Kind: KindString, Str: s}
+		}
+		return Node{Kind: KindArray, Items: items}
+	case [][]any:
+		items := make([]Node, len(x))
+		for i, row := range x {
+			items[i] = anyToNode(row)
+		}
+		return Node{Kind: KindArray, Items: items}
+	case []any:
+		items := make([]Node, len(x))
+		for i, it := range x {
+			items[i] = anyToNode(it)
+		}
+		return Node{Kind: KindArray, Items: items}
+	case map[string]any:
+		fields := make(map[string]Node, len(x))
+		for k, val := range x {
+			fields[k] = anyToNode(val)
+		}
+		return Node{Kind: KindObject, Fields: fields}
+	default:
+		return Node{Kind: KindString, Str: fmt.Sprintf("%v", v)}
+	}
 }
 
 func (ctx *RenderContext) renderNode(n Node, width int, visited map[string]bool) string {
@@ -217,6 +355,8 @@ func (ctx *RenderContext) renderNode(n Node, width int, visited map[string]bool)
 		return ctx.renderButtons(n, visited)
 	case "Diagram", "FlowDiagram":
 		return ctx.renderDiagram(n, width, visited)
+	case "Steps":
+		return ctx.renderSteps(n, width, visited)
 	case "Tabs":
 		return ctx.renderTabs(n, width, visited)
 	default:
@@ -302,6 +442,38 @@ func (ctx *RenderContext) renderCardHeader(n Node, width int) string {
 	}
 	if sub != "" {
 		lines = append(lines, styleSubtitle.Render(truncate(sub, width)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (ctx *RenderContext) renderSteps(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) == 0 {
+		return ""
+	}
+	arr := ctx.resolve(n.Args[0], visited)
+	if arr.Kind != KindArray || len(arr.Items) == 0 {
+		return ""
+	}
+	var lines []string
+	for i, it := range arr.Items {
+		it = ctx.resolve(it, visited)
+		if it.Kind != KindCall || it.Name != "StepsItem" {
+			continue
+		}
+		title := ctx.argStr(it, 0)
+		details := ctx.argStr(it, 1)
+		badge := styleAccent.Render(fmt.Sprintf("%d. ●", i+1))
+		lines = append(lines, fmt.Sprintf("%s %s", badge, styleTitle.Render(truncate(title, width-6))))
+		if details != "" {
+			connector := "   │ "
+			if i+1 == len(arr.Items) {
+				connector = "     "
+			}
+			lines = append(lines, styleMuted.Render(connector)+lipgloss.NewStyle().Foreground(ColorText).Render(truncate(details, width-6)))
+		}
+		if i+1 < len(arr.Items) {
+			lines = append(lines, styleMuted.Render("   ▼"))
+		}
 	}
 	return strings.Join(lines, "\n")
 }

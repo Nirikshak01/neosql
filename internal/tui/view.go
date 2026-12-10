@@ -38,8 +38,8 @@ func (m Model) View() string {
 
 func (m Model) renderLeftPane(w, h int) string {
 	innerW := maxInt(w-4, 14)
-	treeH := maxInt(h*55/100, 6)
-	chatH := maxInt(h-treeH, 4)
+	treeH := maxInt(h*45/100, 6)
+	chatH := maxInt(h-treeH, 6)
 
 	// Top: Source & Tables tree
 	roTag := ""
@@ -81,15 +81,17 @@ func (m Model) renderLeftPane(w, h int) string {
 			modeLabel = "offline demo"
 		}
 		chatLines = append(chatLines, styleBold.Render("AI · "+truncate(modeLabel, innerW-5)))
-		histAvail := maxInt(chatH-4, 1)
-		start := 0
-		if len(m.chatHistory) > histAvail {
-			start = len(m.chatHistory) - histAvail
-		}
-		for _, entry := range m.chatHistory[start:] {
+		histAvail := maxInt(chatH-7, 1)
+		start := m.visibleChatHistoryStart(histAvail)
+		end := minInt(start+histAvail, len(m.chatHistory))
+		for _, entry := range m.chatHistory[start:end] {
 			switch entry.Role {
 			case "user":
-				chatLines = append(chatLines, styleAccent.Render("> "+truncate(entry.Text, innerW-2)))
+				prefix := "> "
+				if entry.TurnIdx >= 0 && entry.TurnIdx == m.selectedTurn && len(m.chatTurns) > 1 {
+					prefix = "▶ "
+				}
+				chatLines = append(chatLines, styleAccent.Render(prefix+truncate(entry.Text, innerW-2)))
 			case "tool":
 				chatLines = append(chatLines, styleMuted.Render("  "+truncate(entry.Text, innerW-2)))
 			case "error":
@@ -101,7 +103,8 @@ func (m Model) renderLeftPane(w, h int) string {
 		if m.streaming {
 			chatLines = append(chatLines, styleMuted.Render("▌ streaming…"))
 		}
-		chatLines = append(chatLines, truncate(m.chatInput.View(), innerW))
+		chatLines = append(chatLines, m.chatInput.View())
+		chatLines = append(chatLines, styleMuted.Render(truncate("[Shift+Enter] Send  [Enter] Newline  [PgUp/Dn] Recall", innerW)))
 	}
 	chatBox := paneStyle(m.focus == focusChat, w, chatH).MaxHeight(chatH).Render(strings.Join(chatLines, "\n"))
 
@@ -169,7 +172,7 @@ func (m Model) renderTableTab(w, h int) string {
 	lines = append(lines, truncate(metaLine, w))
 
 	if m.mode == modeFilter {
-		lines = append(lines, styleAccent.Render("Filter: ")+m.filterInput.View())
+		lines = append(lines, styleAccent.Render("Filter: ")+m.filterInput.View()+styleMuted.Render("  [Enter] Apply  [Esc] Clear/Exit"))
 	} else if m.mode == modeEditCell {
 		lines = append(lines, styleAccent.Render("Edit cell: ")+m.editInput.View())
 	} else if m.mode == modeAddRow {

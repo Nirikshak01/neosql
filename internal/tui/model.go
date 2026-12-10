@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/Nirikshak01/neosql-ui/internal/agent"
@@ -41,8 +42,14 @@ const (
 )
 
 type chatEntry struct {
-	Role string // "user", "tool", "assistant", "error"
-	Text string
+	Role    string // "user", "tool", "assistant", "error"
+	Text    string
+	TurnIdx int // >= 0 for "user" entries linked to chatTurns
+}
+
+type chatTurn struct {
+	Prompt    string
+	OpenUIRaw string
 }
 
 type agentEventMsg struct {
@@ -84,8 +91,11 @@ type Model struct {
 
 	// Left pane: table tree & AI chat
 	selectedTableIdx int
-	chatInput        textinput.Model
+	chatInput        textarea.Model
 	chatHistory      []chatEntry
+	chatTurns        []chatTurn
+	selectedTurn     int
+	chatScroll       int
 	llmHistory       []agent.Message
 	pendingPrompt    string
 	streaming        bool
@@ -134,9 +144,13 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		return Model{}, err
 	}
 
-	chatIn := textinput.New()
-	chatIn.Placeholder = "Ask NeoSQL (OpenUI)…"
-	chatIn.CharLimit = 500
+	chatIn := textarea.New()
+	chatIn.Placeholder = "Ask NeoSQL (Shift+Enter send, Enter newline)…"
+	chatIn.ShowLineNumbers = false
+	chatIn.Prompt = "> "
+	chatIn.CharLimit = 2000
+	chatIn.SetWidth(36)
+	chatIn.SetHeight(3)
 
 	filterIn := textinput.New()
 	filterIn.Placeholder = "Filter (text or col=val)…"
@@ -163,14 +177,42 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		height:      36,
 		focus:       focusRight,
 		activeTab:   tabTable,
-		chatInput:   chatIn,
-		filterInput: filterIn,
+		chatInput:    chatIn,
+		selectedTurn: -1,
+		filterInput:  filterIn,
 		editInput:   editIn,
 		sqlInput:    sqlIn,
 		sqlHistIdx:  -1,
 		erEdges:     extractEREdges(schema),
 		openui:      openuitui.NewModel(80, 26),
 	}
+
+	m.openui.SetQueryExecutor(func(source, statement string) (map[string]any, error) {
+		targetConn := conn
+		if source != "" && source != sourceName {
+			if c, err := reg.Get(source); err == nil {
+				targetConn = c
+			}
+		}
+		stmt := statement
+		if targetConn.Engine() != "mongo" {
+			validated, err := guard.ValidateSQL(stmt)
+			if err != nil {
+				return nil, err
+			}
+			stmt = validated
+		}
+		res, err := targetConn.Query(ctx, stmt)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"columns":    res.Columns,
+			"rows":       res.Rows,
+			"truncated":  res.Truncated,
+			"elapsed_ms": res.ElapsedMs,
+		}, nil
+	})
 
 	if len(schema.Tables) > 0 {
 		res, qErr := fetchTablePage(ctx, conn, schema.Tables[0], 0, "", "", "")
@@ -202,7 +244,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = maxInt(msg.Height, 12)
 		rw := m.rightPaneWidth()
 		m.openui.SetSize(maxInt(rw-4, 30), maxInt(m.height-7, 8))
-		m.chatInput.Width = maxInt(m.leftPaneWidth()-6, 12)
+		m.chatInput.SetWidth(maxInt(m.leftPaneWidth()-6, 16))
 		m.sqlInput.Width = maxInt(rw-6, 20)
 		return m, nil
 
@@ -234,6 +276,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case openuitui.InteractionMsg:
 		return m.handleOpenUIInteraction(msg)
 
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -255,15 +300,24 @@ func (m Model) handleAgentEvent(msg agentEventMsg) (Model, tea.Cmd) {
 		m.openui.AppendChunk(msg.ev.Content)
 	case "done":
 		m.streaming = false
-		m.chatHistory = append(m.chatHistory, chatEntry{Role: "assistant", Text: "Rendered OpenUI screen"})
-		if msg.out != "" {
+		m.chatHistory = append(m.chatHistory, chatEntry{Role: "assistant", Text: "Rendered OpenUI screen", TurnIdx: -1})
+		uiOut := msg.out
+		if uiOut == "" {
+			uiOut = m.openui.Raw()
+		}
+		if uiOut != "" {
 			if m.openui.Raw() == "" {
-				m.openui.SetInput(msg.out)
+				m.openui.SetInput(uiOut)
 			}
 			if m.pendingPrompt != "" {
+				m.chatTurns = append(m.chatTurns, chatTurn{
+					Prompt:    m.pendingPrompt,
+					OpenUIRaw: uiOut,
+				})
+				m.selectedTurn = len(m.chatTurns) - 1
 				m.llmHistory = append(m.llmHistory,
 					agent.Message{Role: "user", Content: m.pendingPrompt},
-					agent.Message{Role: "assistant", Content: msg.out},
+					agent.Message{Role: "assistant", Content: uiOut},
 				)
 				m.pendingPrompt = ""
 			}
@@ -361,7 +415,27 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.chatInput.Blur()
 			m.focus = focusRight
 			return m, nil
-		case "enter":
+		case "pgup", "ctrl+up":
+			if len(m.chatTurns) > 0 {
+				if m.selectedTurn <= 0 {
+					m.selectedTurn = 0
+				} else {
+					m.selectedTurn--
+				}
+				m.recallTurn(m.selectedTurn)
+			}
+			return m, nil
+		case "pgdown", "ctrl+down":
+			if len(m.chatTurns) > 0 {
+				if m.selectedTurn+1 < len(m.chatTurns) {
+					m.selectedTurn++
+				} else {
+					m.selectedTurn = len(m.chatTurns) - 1
+				}
+				m.recallTurn(m.selectedTurn)
+			}
+			return m, nil
+		case "shift+enter", "alt+enter", "ctrl+s":
 			q := strings.TrimSpace(m.chatInput.Value())
 			if q == "" || m.streaming {
 				return m, nil
@@ -483,8 +557,15 @@ func (m Model) handleInputModeKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case modeFilter:
 		switch k {
 		case "esc":
+			hadFilter := m.filterText != ""
+			m.filterText = ""
+			m.filterInput.SetValue("")
+			m.page = 0
 			m.mode = modeNone
 			m.filterInput.Blur()
+			if hadFilter {
+				return m, m.reloadCurrentTableCmd()
+			}
 			return m, nil
 		case "enter":
 			m.filterText = strings.TrimSpace(m.filterInput.Value())
@@ -680,6 +761,14 @@ func (m Model) handleTableKey(k string) (Model, tea.Cmd) {
 		m.mode = modeFilter
 		m.filterInput.SetValue(m.filterText)
 		m.filterInput.Focus()
+		return m, nil
+	case "esc":
+		if m.filterText != "" {
+			m.filterText = ""
+			m.filterInput.SetValue("")
+			m.page = 0
+			return m, m.reloadCurrentTableCmd()
+		}
 		return m, nil
 	case "e":
 		if !hasTable || m.readOnly || len(tm.PrimaryKey) == 0 {
@@ -1003,7 +1092,7 @@ func (m Model) startAgentPrompt(prompt string) (Model, tea.Cmd) {
 	m.streaming = true
 	m.activeTab = tabOpenUI
 	m.pendingPrompt = prompt
-	m.chatHistory = append(m.chatHistory, chatEntry{Role: "user", Text: prompt})
+	m.chatHistory = append(m.chatHistory, chatEntry{Role: "user", Text: prompt, TurnIdx: len(m.chatTurns)})
 	m.openui.SetInput("")
 
 	ch := make(chan agentEventMsg, 64)
@@ -1039,16 +1128,134 @@ func waitAgentEventCmd(ch chan agentEventMsg) tea.Cmd {
 	}
 }
 
+func (m *Model) recallTurn(idx int) {
+	if idx < 0 || idx >= len(m.chatTurns) {
+		return
+	}
+	m.selectedTurn = idx
+	m.openui.SetInput(m.chatTurns[idx].OpenUIRaw)
+	m.activeTab = tabOpenUI
+	m.statusMsg = "Recalled prompt: " + truncate(m.chatTurns[idx].Prompt, 40)
+}
+
+func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
+	lw := m.leftPaneWidth()
+	bodyH := maxInt(m.height-2, 6)
+	treeH := maxInt(bodyH*45/100, 6)
+
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if !m.leftCollapsed && msg.X < lw {
+			if msg.Y >= treeH {
+				if m.chatScroll > 0 {
+					m.chatScroll--
+				}
+			} else if m.selectedTableIdx > 0 {
+				m.selectedTableIdx--
+			}
+		} else if m.activeTab == tabOpenUI {
+			m.openui.ScrollUp(3)
+		} else if m.activeTab == tabTable && m.cursorRow > 0 {
+			m.cursorRow--
+		}
+		return m, nil
+
+	case tea.MouseButtonWheelDown:
+		if !m.leftCollapsed && msg.X < lw {
+			if msg.Y >= treeH {
+				m.chatScroll++
+			} else if m.schema != nil && m.selectedTableIdx+1 < len(m.schema.Tables) {
+				m.selectedTableIdx++
+			}
+		} else if m.activeTab == tabOpenUI {
+			m.openui.ScrollDown(3)
+		} else if m.activeTab == tabTable && m.tableResult != nil && m.cursorRow+1 < len(m.tableResult.Rows) {
+			m.cursorRow++
+		}
+		return m, nil
+
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		if !m.leftCollapsed && msg.X < lw {
+			if msg.Y < treeH {
+				m.chatInput.Blur()
+				m.focus = focusTree
+				idx := msg.Y - 2
+				if m.schema != nil && idx >= 0 && idx < len(m.schema.Tables) {
+					m.selectedTableIdx = idx
+					m.page = 0
+					m.filterText = ""
+					m.sortCol = ""
+					m.sortDir = ""
+					m.activeTab = tabTable
+					return m, m.reloadCurrentTableCmd()
+				}
+			} else {
+				m.focus = focusChat
+				if m.aiEnabled() {
+					m.chatInput.Focus()
+				}
+				// Check if user clicked a previous prompt line in chatHistory
+				relY := msg.Y - treeH - 2
+				histLines := m.visibleChatHistoryStart(maxInt(bodyH-treeH-6, 1))
+				clickedIdx := histLines + relY
+				if clickedIdx >= 0 && clickedIdx < len(m.chatHistory) {
+					entry := m.chatHistory[clickedIdx]
+					if entry.Role == "user" && entry.TurnIdx >= 0 && entry.TurnIdx < len(m.chatTurns) {
+						m.recallTurn(entry.TurnIdx)
+					}
+				}
+			}
+			return m, nil
+		}
+		// Right pane click: check tab bar (row 1)
+		m.chatInput.Blur()
+		m.focus = focusRight
+		if msg.Y <= 2 {
+			rx := msg.X - lw - 2
+			switch {
+			case rx < 12:
+				m.activeTab = tabTable
+			case rx < 27:
+				m.activeTab = tabRelations
+			case rx < 37:
+				m.activeTab = tabSQL
+			default:
+				m.activeTab = tabOpenUI
+			}
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) visibleChatHistoryStart(avail int) int {
+	if avail <= 0 || len(m.chatHistory) <= avail {
+		return 0
+	}
+	maxStart := len(m.chatHistory) - avail
+	start := maxStart - m.chatScroll
+	if start < 0 {
+		start = 0
+	}
+	if start > maxStart {
+		start = maxStart
+	}
+	return start
+}
+
 func (m Model) leftPaneWidth() int {
 	if m.leftCollapsed {
 		return 0
 	}
-	w := (m.width * 30) / 100
-	if w < 26 {
-		w = 26
+	w := (m.width * 36) / 100
+	if w < 36 {
+		w = 36
 	}
-	if w > 42 {
-		w = 42
+	if w > 56 {
+		w = 56
 	}
 	return w
 }

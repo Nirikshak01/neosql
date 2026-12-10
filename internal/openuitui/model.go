@@ -40,6 +40,26 @@ func NewModel(width, height int) Model {
 	}
 }
 
+// SetQueryExecutor sets an optional callback for live Query("query", ...) evaluation.
+func (m *Model) SetQueryExecutor(fn QueryExecutor) {
+	m.ctx.QueryFn = fn
+}
+
+// ScrollUp scrolls the OpenUI view up by n lines.
+func (m *Model) ScrollUp(n int) {
+	m.scrollY = maxInt(0, m.scrollY-maxInt(n, 1))
+}
+
+// ScrollDown scrolls the OpenUI view down by n lines.
+func (m *Model) ScrollDown(n int) {
+	if m.rendered == "" {
+		return
+	}
+	lines := strings.Split(m.rendered, "\n")
+	maxScroll := maxInt(0, len(lines)-m.height)
+	m.scrollY = minInt(maxScroll, m.scrollY+maxInt(n, 1))
+}
+
 // SetSize updates the available render dimensions.
 func (m *Model) SetSize(w, h int) {
 	m.width = maxInt(w, 30)
@@ -51,6 +71,7 @@ func (m *Model) SetSize(w, h int) {
 // SetInput replaces the OpenUI Lang source and re-parses.
 func (m *Model) SetInput(raw string) {
 	m.raw = raw
+	m.scrollY = 0
 	m.ctx.Program = Parse(raw)
 	m.rerender()
 }

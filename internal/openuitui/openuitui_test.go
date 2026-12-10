@@ -126,3 +126,27 @@ conf = ConfirmChange("chg_42", "demo", "update", "customers", 1, "Update email",
 		}
 	}
 }
+
+func TestLiveQueryEvalAndSteps(t *testing.T) {
+	src := `
+root = Stack([stats, flow, chart])
+q = Query("query", {"source": "store", "statement": "SELECT 'Audio' AS cat, 12000 AS rev"}, {"columns": [], "rows": []})
+stats = StatRow([{"label": "Top", "value": "₹" + q.rows[0][1], "highlight": true}])
+flow = Steps([StepsItem("categories", "5 rows"), StepsItem("products", "18 rows")])
+chart = BarChart(@Each(q.rows, "r", r[0]), [Series("Rev", @Each(q.rows, "r", r[1]))])
+`
+	m := NewModel(80, 40)
+	m.SetQueryExecutor(func(source, stmt string) (map[string]any, error) {
+		return map[string]any{
+			"columns": []string{"cat", "rev"},
+			"rows":    [][]any{{"Audio", float64(12000)}},
+		}, nil
+	})
+	m.SetInput(src)
+	out := m.View()
+	for _, want := range []string{"₹12000", "1. ● categories", "2. ● products", "Audio", "█"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in live Query + Steps render, got:\n%s", want, out)
+		}
+	}
+}

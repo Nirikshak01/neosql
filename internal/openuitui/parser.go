@@ -71,6 +71,24 @@ func Parse(input string) *Program {
 			for _, a := range n.Args {
 				walk(a)
 			}
+		case KindMember:
+			if n.Target != nil {
+				walk(*n.Target)
+			}
+		case KindIndex:
+			if n.Target != nil {
+				walk(*n.Target)
+			}
+			if n.Index != nil {
+				walk(*n.Index)
+			}
+		case KindBinOp:
+			if n.Left != nil {
+				walk(*n.Left)
+			}
+			if n.Right != nil {
+				walk(*n.Right)
+			}
 		}
 	}
 	for _, k := range prog.Order {
@@ -324,6 +342,13 @@ func (p *exprParser) peekBinOp() (string, int) {
 }
 
 func evalBinary(op string, a, b Node) Node {
+	isLit := func(n Node) bool {
+		return n.Kind == KindString || n.Kind == KindNumber || n.Kind == KindBool || n.Kind == KindNull
+	}
+	if !isLit(a) || !isLit(b) {
+		l, r := a, b
+		return Node{Kind: KindBinOp, Op: op, Left: &l, Right: &r}
+	}
 	if op == "+" && (a.Kind == KindString || b.Kind == KindString) {
 		return Node{Kind: KindString, Str: nodeToString(a) + nodeToString(b)}
 	}
@@ -424,15 +449,21 @@ func (p *exprParser) parsePostfix() (Node, bool) {
 			if ident == "" {
 				break
 			}
-			node = Node{Kind: KindRef, Name: node.Name + "." + ident}
+			base := node
+			node = Node{Kind: KindMember, Target: &base, Name: ident}
 			continue
 		}
 		if p.src[p.pos] == '[' {
 			p.pos++
-			_, _ = p.parseExpr()
+			idxExpr, okIdx := p.parseExpr()
 			p.skipWS()
 			if p.pos < len(p.src) && p.src[p.pos] == ']' {
 				p.pos++
+			}
+			if okIdx {
+				base := node
+				idx := idxExpr
+				node = Node{Kind: KindIndex, Target: &base, Index: &idx}
 			}
 			continue
 		}
