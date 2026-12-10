@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/Nirikshak01/neosql-ui/internal/agent"
 	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 	"github.com/Nirikshak01/neosql-ui/internal/guard"
@@ -145,9 +146,16 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 	}
 
 	chatIn := textarea.New()
-	chatIn.Placeholder = "Ask NeoSQL (Shift+Enter send, Enter newline)…"
+	chatIn.Placeholder = "Ask NeoSQL (Enter to send)…"
 	chatIn.ShowLineNumbers = false
-	chatIn.Prompt = "> "
+	chatIn.SetPromptFunc(2, func(lineIdx int) string {
+		if lineIdx == 0 {
+			return "> "
+		}
+		return "  "
+	})
+	chatIn.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	chatIn.BlurredStyle.CursorLine = lipgloss.NewStyle()
 	chatIn.CharLimit = 2000
 	chatIn.SetWidth(36)
 	chatIn.SetHeight(3)
@@ -403,15 +411,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 	if m.focus == focusChat {
 		switch k {
-		case "tab":
-			m.chatInput.Blur()
-			m.focus = focusRight
-			return m, nil
-		case "shift+tab":
-			m.chatInput.Blur()
-			m.focus = focusTree
-			return m, nil
-		case "esc":
+		case "tab", "shift+tab", "esc":
 			m.chatInput.Blur()
 			m.focus = focusRight
 			return m, nil
@@ -435,7 +435,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				m.recallTurn(m.selectedTurn)
 			}
 			return m, nil
-		case "shift+enter", "alt+enter", "ctrl+s":
+		case "shift+enter", "alt+enter", "ctrl+j":
+			m.chatInput.InsertString("\n")
+			return m, nil
+		case "enter":
 			q := strings.TrimSpace(m.chatInput.Value())
 			if q == "" || m.streaming {
 				return m, nil
@@ -463,44 +466,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		m.openui.SetSize(maxInt(m.rightPaneWidth()-4, 30), maxInt(m.height-7, 8))
 		return m, nil
-	case "tab":
+	case "tab", "shift+tab":
 		if m.leftCollapsed {
 			m.focus = focusRight
+		} else if m.aiEnabled() {
+			if m.focus == focusChat {
+				m.focus = focusRight
+				m.chatInput.Blur()
+			} else {
+				m.focus = focusChat
+				m.chatInput.Focus()
+			}
 		} else {
-			if !m.aiEnabled() {
-				if m.focus == focusTree {
-					m.focus = focusRight
-				} else {
-					m.focus = focusTree
-				}
-				m.chatInput.Blur()
-				return m, nil
-			}
-			m.focus = (m.focus + 1) % 3
-			if m.focus == focusChat {
-				m.chatInput.Focus()
-			} else {
-				m.chatInput.Blur()
-			}
-		}
-		return m, nil
-	case "shift+tab":
-		if !m.leftCollapsed {
-			if !m.aiEnabled() {
-				if m.focus == focusTree {
-					m.focus = focusRight
-				} else {
-					m.focus = focusTree
-				}
-				m.chatInput.Blur()
-				return m, nil
-			}
-			m.focus = (m.focus + 2) % 3
-			if m.focus == focusChat {
-				m.chatInput.Focus()
-			} else {
-				m.chatInput.Blur()
-			}
+			m.focus = focusRight
 		}
 		return m, nil
 	case "c":
@@ -732,14 +710,32 @@ func (m Model) handleTableKey(k string) (Model, tea.Cmd) {
 		if m.cursorCol+1 < colCount {
 			m.cursorCol++
 		}
-	case "n", "]":
+	case "n":
 		if rowCount == pageSize {
 			m.page++
 			return m, m.reloadCurrentTableCmd()
 		}
-	case "p", "[":
+	case "p":
 		if m.page > 0 {
 			m.page--
+			return m, m.reloadCurrentTableCmd()
+		}
+	case "]", "t":
+		if m.schema != nil && len(m.schema.Tables) > 0 {
+			m.selectedTableIdx = (m.selectedTableIdx + 1) % len(m.schema.Tables)
+			m.page = 0
+			m.filterText = ""
+			m.sortCol = ""
+			m.sortDir = ""
+			return m, m.reloadCurrentTableCmd()
+		}
+	case "[", "T":
+		if m.schema != nil && len(m.schema.Tables) > 0 {
+			m.selectedTableIdx = (m.selectedTableIdx - 1 + len(m.schema.Tables)) % len(m.schema.Tables)
+			m.page = 0
+			m.filterText = ""
+			m.sortCol = ""
+			m.sortDir = ""
 			return m, m.reloadCurrentTableCmd()
 		}
 	case "s":
@@ -1141,17 +1137,12 @@ func (m *Model) recallTurn(idx int) {
 func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 	lw := m.leftPaneWidth()
 	bodyH := maxInt(m.height-2, 6)
-	treeH := maxInt(bodyH*45/100, 6)
 
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
 		if !m.leftCollapsed && msg.X < lw {
-			if msg.Y >= treeH {
-				if m.chatScroll > 0 {
-					m.chatScroll--
-				}
-			} else if m.selectedTableIdx > 0 {
-				m.selectedTableIdx--
+			if m.chatScroll > 0 {
+				m.chatScroll--
 			}
 		} else if m.activeTab == tabOpenUI {
 			m.openui.ScrollUp(3)
@@ -1162,11 +1153,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 
 	case tea.MouseButtonWheelDown:
 		if !m.leftCollapsed && msg.X < lw {
-			if msg.Y >= treeH {
-				m.chatScroll++
-			} else if m.schema != nil && m.selectedTableIdx+1 < len(m.schema.Tables) {
-				m.selectedTableIdx++
-			}
+			m.chatScroll++
 		} else if m.activeTab == tabOpenUI {
 			m.openui.ScrollDown(3)
 		} else if m.activeTab == tabTable && m.tableResult != nil && m.cursorRow+1 < len(m.tableResult.Rows) {
@@ -1179,33 +1166,18 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		if !m.leftCollapsed && msg.X < lw {
-			if msg.Y < treeH {
-				m.chatInput.Blur()
-				m.focus = focusTree
-				idx := msg.Y - 2
-				if m.schema != nil && idx >= 0 && idx < len(m.schema.Tables) {
-					m.selectedTableIdx = idx
-					m.page = 0
-					m.filterText = ""
-					m.sortCol = ""
-					m.sortDir = ""
-					m.activeTab = tabTable
-					return m, m.reloadCurrentTableCmd()
-				}
-			} else {
-				m.focus = focusChat
-				if m.aiEnabled() {
-					m.chatInput.Focus()
-				}
-				// Check if user clicked a previous prompt line in chatHistory
-				relY := msg.Y - treeH - 2
-				histLines := m.visibleChatHistoryStart(maxInt(bodyH-treeH-6, 1))
-				clickedIdx := histLines + relY
-				if clickedIdx >= 0 && clickedIdx < len(m.chatHistory) {
-					entry := m.chatHistory[clickedIdx]
-					if entry.Role == "user" && entry.TurnIdx >= 0 && entry.TurnIdx < len(m.chatTurns) {
-						m.recallTurn(entry.TurnIdx)
-					}
+			m.focus = focusChat
+			if m.aiEnabled() {
+				m.chatInput.Focus()
+			}
+			// Check if user clicked a previous prompt line in chatHistory
+			relY := msg.Y - 3
+			histLines := m.visibleChatHistoryStart(maxInt(bodyH-9, 1))
+			clickedIdx := histLines + relY
+			if clickedIdx >= 0 && clickedIdx < len(m.chatHistory) {
+				entry := m.chatHistory[clickedIdx]
+				if entry.Role == "user" && entry.TurnIdx >= 0 && entry.TurnIdx < len(m.chatTurns) {
+					m.recallTurn(entry.TurnIdx)
 				}
 			}
 			return m, nil
@@ -1216,11 +1188,11 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 		if msg.Y <= 2 {
 			rx := msg.X - lw - 2
 			switch {
-			case rx < 12:
+			case rx < 16:
 				m.activeTab = tabTable
-			case rx < 27:
+			case rx < 30:
 				m.activeTab = tabRelations
-			case rx < 37:
+			case rx < 40:
 				m.activeTab = tabSQL
 			default:
 				m.activeTab = tabOpenUI

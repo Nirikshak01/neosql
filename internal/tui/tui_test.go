@@ -39,7 +39,7 @@ func setupDemoModel(t *testing.T) Model {
 func TestTUIInitialAndResize(t *testing.T) {
 	m := setupDemoModel(t)
 	v := m.View()
-	if !strings.Contains(v, "demo (sqlite)") || !strings.Contains(v, "[1] Table") {
+	if !strings.Contains(v, "demo (sqlite)") || !strings.Contains(v, "[1] Dashboard") {
 		t.Fatalf("expected initial TUI view to render source and tabs, got:\n%s", v)
 	}
 

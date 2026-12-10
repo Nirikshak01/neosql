@@ -38,39 +38,21 @@ func (m Model) View() string {
 
 func (m Model) renderLeftPane(w, h int) string {
 	innerW := maxInt(w-4, 14)
-	treeH := maxInt(h*45/100, 6)
-	chatH := maxInt(h-treeH, 6)
 
-	// Top: Source & Tables tree
 	roTag := ""
 	if m.readOnly {
 		roTag = " [RO]"
 	}
-	header := styleAccent.Render(truncate(fmt.Sprintf("● %s (%s)%s", m.sourceName, m.schema.Engine, roTag), innerW))
-	var treeLines []string
-	treeLines = append(treeLines, header)
+	tableCount := 0
 	if m.schema != nil {
-		maxItems := maxInt(treeH-3, 1)
-		start := 0
-		if m.selectedTableIdx >= maxItems {
-			start = m.selectedTableIdx - maxItems + 1
-		}
-		for i := start; i < len(m.schema.Tables) && len(treeLines)-1 < maxItems; i++ {
-			t := m.schema.Tables[i]
-			prefix := "  "
-			st := styleText
-			if i == m.selectedTableIdx {
-				prefix = "▶ "
-				st = styleAccent
-			}
-			label := fmt.Sprintf("%s (%d)", t.Name, t.RowCount)
-			treeLines = append(treeLines, st.Render(prefix+truncate(label, innerW-2)))
-		}
+		tableCount = len(m.schema.Tables)
 	}
-	treeBox := paneStyle(m.focus == focusTree, w, treeH).MaxHeight(treeH).Render(strings.Join(treeLines, "\n"))
+	header := styleAccent.Render(truncate(fmt.Sprintf("● %s (%s)%s · %d tables", m.sourceName, m.schema.Engine, roTag, tableCount), innerW))
 
-	// Bottom: Optional AI Chat pane
 	var chatLines []string
+	chatLines = append(chatLines, header)
+	chatLines = append(chatLines, styleMuted.Render(strings.Repeat("─", innerW)))
+
 	if !m.aiEnabled() {
 		chatLines = append(chatLines, styleBold.Render("AI Assistant"))
 		chatLines = append(chatLines, styleMuted.Render(truncate("Set NEOSQL_BASE_URL,", innerW)))
@@ -81,7 +63,7 @@ func (m Model) renderLeftPane(w, h int) string {
 			modeLabel = "offline demo"
 		}
 		chatLines = append(chatLines, styleBold.Render("AI · "+truncate(modeLabel, innerW-5)))
-		histAvail := maxInt(chatH-7, 1)
+		histAvail := maxInt(h-9, 1)
 		start := m.visibleChatHistoryStart(histAvail)
 		end := minInt(start+histAvail, len(m.chatHistory))
 		for _, entry := range m.chatHistory[start:end] {
@@ -103,12 +85,16 @@ func (m Model) renderLeftPane(w, h int) string {
 		if m.streaming {
 			chatLines = append(chatLines, styleMuted.Render("▌ streaming…"))
 		}
+		// Pad so input stays anchored nicely at bottom when history is short
+		for len(chatLines) < h-7 {
+			chatLines = append(chatLines, "")
+		}
+		chatLines = append(chatLines, styleMuted.Render(strings.Repeat("─", innerW)))
 		chatLines = append(chatLines, m.chatInput.View())
-		chatLines = append(chatLines, styleMuted.Render(truncate("[Shift+Enter] Send  [Enter] Newline  [PgUp/Dn] Recall", innerW)))
+		chatLines = append(chatLines, styleMuted.Render(truncate("[Enter] Send  [Shift+Enter] Newline  [PgUp/Dn] Recall", innerW)))
 	}
-	chatBox := paneStyle(m.focus == focusChat, w, chatH).MaxHeight(chatH).Render(strings.Join(chatLines, "\n"))
 
-	return lipgloss.JoinVertical(lipgloss.Left, treeBox, chatBox)
+	return paneStyle(m.focus == focusChat, w, h).MaxHeight(h).Render(strings.Join(chatLines, "\n"))
 }
 
 func (m Model) renderRightPane(w, h int) string {
@@ -119,7 +105,7 @@ func (m Model) renderRightPane(w, h int) string {
 		kind  tabKind
 		label string
 	}{
-		{tabTable, "[1] Table"},
+		{tabTable, "[1] Dashboard"},
 		{tabRelations, "[2] Relations"},
 		{tabSQL, "[3] SQL"},
 		{tabOpenUI, "[4] OpenUI"},
@@ -158,6 +144,32 @@ func (m Model) renderTableTab(w, h int) string {
 
 	var lines []string
 
+	// Top Dashboard KPI boxes for tables (clickable / switchable with [ / ] or t)
+	if m.schema != nil && len(m.schema.Tables) > 0 && h >= 10 {
+		maxCards := minInt(len(m.schema.Tables), 5)
+		cardW := maxInt((w-(maxCards-1))/maxCards, 12)
+		var cards []string
+		for i := 0; i < maxCards; i++ {
+			t := m.schema.Tables[i]
+			active := i == m.selectedTableIdx
+			var bc lipgloss.TerminalColor = borderColor
+			valSt := styleBold
+			if active {
+				bc = accentColor
+				valSt = styleAccent
+			}
+			cardBody := styleMuted.Render(truncate(t.Name, cardW-4)) + "\n" + valSt.Render(fmt.Sprintf("%d", t.RowCount))
+			card := lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(bc).
+				Padding(0, 1).
+				Width(cardW - 2).
+				Render(cardBody)
+			cards = append(cards, card)
+		}
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, cards...))
+	}
+
 	// Header info + active filter/edit bar
 	roNotice := ""
 	if m.readOnly {
@@ -165,7 +177,7 @@ func (m Model) renderTableTab(w, h int) string {
 	} else if len(tm.PrimaryKey) == 0 {
 		roNotice = " · Read-Only (no PK)"
 	}
-	metaLine := styleBold.Render(tm.Name) + styleMuted.Render(fmt.Sprintf(" (%d rows · Page %d%s)", tm.RowCount, m.page+1, roNotice))
+	metaLine := styleBold.Render(tm.Name) + styleMuted.Render(fmt.Sprintf(" (%d rows · Page %d%s · [t] Next Table)", tm.RowCount, m.page+1, roNotice))
 	if m.filterText != "" {
 		metaLine += "  " + styleAccent.Render("Filter: "+m.filterText)
 	}
@@ -181,7 +193,7 @@ func (m Model) renderTableTab(w, h int) string {
 	}
 
 	// Grid
-	gridH := maxInt(h-4, 3)
+	gridH := maxInt(h-9, 3)
 	if m.tableResult != nil && len(m.tableResult.Columns) > 0 {
 		lines = append(lines, m.renderInteractiveGrid(m.tableResult, tm.Columns, w, gridH))
 	} else {
@@ -439,14 +451,15 @@ func (m Model) renderHelpModal() string {
 		styleAccent.Render("NeoSQL Terminal Studio — Keyboard Shortcuts"),
 		"",
 		styleBold.Render("Global"),
-		"  [1-4]        Switch tabs (Table / Relations / SQL / OpenUI)",
-		"  [Tab]        Cycle focus (Tables Tree → AI Chat → Right Pane)",
-		"  [c]          Focus AI Chat prompt (when AI enabled)",
-		"  [b]          Collapse/expand left pane",
+		"  [1-4]        Switch tabs (Dashboard / Relations / SQL / OpenUI)",
+		"  [Tab]        Switch focus (AI Chat <-> Right Pane)",
+		"  [c]          Focus AI Chat prompt (Enter send, Shift+Enter newline)",
+		"  [b]          Collapse/expand left AI Chat pane",
 		"  [?]          Toggle help",
 		"  [q] / Ctrl+C Quit",
 		"",
-		styleBold.Render("[1] Table"),
+		styleBold.Render("[1] Dashboard"),
+		"  [t] / [ ] ]  Switch active table",
 		"  [↑↓←→/hjkl]  Move cell cursor",
 		"  [n] / [p]    Next / Previous 50-row page",
 		"  [s]          Sort column (ASC / DESC / none)",
