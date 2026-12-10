@@ -86,6 +86,8 @@ type Model struct {
 	selectedTableIdx int
 	chatInput        textinput.Model
 	chatHistory      []chatEntry
+	llmHistory       []agent.Message
+	pendingPrompt    string
 	streaming        bool
 
 	// Right pane: [1] Table
@@ -254,8 +256,17 @@ func (m Model) handleAgentEvent(msg agentEventMsg) (Model, tea.Cmd) {
 	case "done":
 		m.streaming = false
 		m.chatHistory = append(m.chatHistory, chatEntry{Role: "assistant", Text: "Rendered OpenUI screen"})
-		if msg.out != "" && m.openui.Raw() == "" {
-			m.openui.SetInput(msg.out)
+		if msg.out != "" {
+			if m.openui.Raw() == "" {
+				m.openui.SetInput(msg.out)
+			}
+			if m.pendingPrompt != "" {
+				m.llmHistory = append(m.llmHistory,
+					agent.Message{Role: "user", Content: m.pendingPrompt},
+					agent.Message{Role: "assistant", Content: msg.out},
+				)
+				m.pendingPrompt = ""
+			}
 		}
 		return m, nil
 	case "error":
@@ -382,6 +393,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if m.leftCollapsed {
 			m.focus = focusRight
 		} else {
+			if !m.aiEnabled() {
+				if m.focus == focusTree {
+					m.focus = focusRight
+				} else {
+					m.focus = focusTree
+				}
+				m.chatInput.Blur()
+				return m, nil
+			}
 			m.focus = (m.focus + 1) % 3
 			if m.focus == focusChat {
 				m.chatInput.Focus()
@@ -392,12 +412,28 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	case "shift+tab":
 		if !m.leftCollapsed {
+			if !m.aiEnabled() {
+				if m.focus == focusTree {
+					m.focus = focusRight
+				} else {
+					m.focus = focusTree
+				}
+				m.chatInput.Blur()
+				return m, nil
+			}
 			m.focus = (m.focus + 2) % 3
 			if m.focus == focusChat {
 				m.chatInput.Focus()
 			} else {
 				m.chatInput.Blur()
 			}
+		}
+		return m, nil
+	case "c":
+		if m.aiEnabled() {
+			m.leftCollapsed = false
+			m.focus = focusChat
+			m.chatInput.Focus()
 		}
 		return m, nil
 	case "1":
@@ -653,7 +689,11 @@ func (m Model) handleTableKey(k string) (Model, tea.Cmd) {
 		if rowCount == 0 || m.cursorCol >= colCount {
 			return m, nil
 		}
-		curVal := fmt.Sprintf("%v", m.tableResult.Rows[m.cursorRow][m.cursorCol])
+		rawCell := m.tableResult.Rows[m.cursorRow][m.cursorCol]
+		curVal := ""
+		if rawCell != nil {
+			curVal = fmt.Sprintf("%v", rawCell)
+		}
 		m.mode = modeEditCell
 		m.editInput.SetValue(curVal)
 		m.editInput.Focus()
@@ -722,8 +762,11 @@ func (m Model) handleRelationsKey(k string) (Model, tea.Cmd) {
 		if m.erCursor+1 < len(items) {
 			m.erCursor++
 		}
-	case "enter":
+	case "enter", "o":
 		target := items[m.erCursor]
+		if k == "o" && m.erCursor < len(m.erEdges) {
+			target = m.erEdges[m.erCursor].ToTable
+		}
 		for i, t := range m.schema.Tables {
 			if t.Name == target {
 				m.selectedTableIdx = i
@@ -948,13 +991,18 @@ func (m Model) runGuardedSQLCmd(q string) tea.Cmd {
 	}
 }
 
+func (m Model) aiEnabled() bool {
+	return m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline)
+}
+
 func (m Model) startAgentPrompt(prompt string) (Model, tea.Cmd) {
-	if m.ag == nil || (!m.ag.Config.IsConfigured() && !m.ag.Config.Offline) {
+	if !m.aiEnabled() {
 		m.errMsg = "AI not configured: set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or use --offline)"
 		return m, nil
 	}
 	m.streaming = true
 	m.activeTab = tabOpenUI
+	m.pendingPrompt = prompt
 	m.chatHistory = append(m.chatHistory, chatEntry{Role: "user", Text: prompt})
 	m.openui.SetInput("")
 
@@ -962,8 +1010,12 @@ func (m Model) startAgentPrompt(prompt string) (Model, tea.Cmd) {
 	ag := m.ag
 	ctx := m.ctx
 	src := m.sourceName
+	hist := append([]agent.Message(nil), m.llmHistory...)
 	go func() {
-		out, err := ag.Run(ctx, src, prompt, nil, nil, func(ev agent.StreamEvent) {
+		out, err := ag.Run(ctx, src, prompt, hist, nil, func(ev agent.StreamEvent) {
+			if ev.Type == "done" {
+				return
+			}
 			ch <- agentEventMsg{ev: ev, ch: ch}
 		})
 		if err != nil {

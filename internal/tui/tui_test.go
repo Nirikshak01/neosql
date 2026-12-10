@@ -126,3 +126,47 @@ func TestTUIOfflineAgentOpenUIRender(t *testing.T) {
 		t.Fatalf("expected offline OpenUI BarChart render in TUI, got:\n%s", v)
 	}
 }
+
+func TestTUIApplyPersistsAndFKJump(t *testing.T) {
+	m := setupDemoModel(t)
+
+	// Edit customer row 1 col 1 (name) and apply
+	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	for _, r := range "_edited" {
+		m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	next, cmd := m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m1 = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected reload command after Apply")
+	}
+	resMsg := cmd()
+	next, _ = m1.Update(resMsg)
+	m1 = next.(Model)
+	if !strings.Contains(m1.View(), "Applied 1 change(s)") {
+		t.Fatalf("expected Applied 1 change(s), got:\n%s", m1.View())
+	}
+
+	// Open Relations tab [2], press Enter on orders -> customer_id -> customers, then jump via FK
+	m2, _ := m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	next, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = next.(Model)
+	if cmd != nil {
+		next, _ = m2.Update(cmd())
+		m2 = next.(Model)
+	}
+	// Move to customer_id column (index 1) and jump to customers [g]
+	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRight})
+	next, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	m2 = next.(Model)
+	if cmd != nil {
+		next, _ = m2.Update(cmd())
+		m2 = next.(Model)
+	}
+	if !strings.Contains(m2.View(), "Jumped to orders") {
+		t.Fatalf("expected FK jump status, got:\n%s", m2.View())
+	}
+}

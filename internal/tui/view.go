@@ -39,14 +39,14 @@ func (m Model) View() string {
 func (m Model) renderLeftPane(w, h int) string {
 	innerW := maxInt(w-4, 14)
 	treeH := maxInt(h*55/100, 6)
-	chatH := maxInt(h-treeH-2, 4)
+	chatH := maxInt(h-treeH, 4)
 
 	// Top: Source & Tables tree
 	roTag := ""
 	if m.readOnly {
 		roTag = " [RO]"
 	}
-	header := styleAccent.Render(fmt.Sprintf("● %s (%s)%s", m.sourceName, m.schema.Engine, roTag))
+	header := styleAccent.Render(truncate(fmt.Sprintf("● %s (%s)%s", m.sourceName, m.schema.Engine, roTag), innerW))
 	var treeLines []string
 	treeLines = append(treeLines, header)
 	if m.schema != nil {
@@ -67,14 +67,14 @@ func (m Model) renderLeftPane(w, h int) string {
 			treeLines = append(treeLines, st.Render(prefix+truncate(label, innerW-2)))
 		}
 	}
-	treeBox := paneStyle(m.focus == focusTree, w, treeH).Render(strings.Join(treeLines, "\n"))
+	treeBox := paneStyle(m.focus == focusTree, w, treeH).MaxHeight(treeH).Render(strings.Join(treeLines, "\n"))
 
 	// Bottom: Optional AI Chat pane
 	var chatLines []string
-	aiEnabled := m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline)
-	if !aiEnabled {
+	if !m.aiEnabled() {
 		chatLines = append(chatLines, styleBold.Render("AI Assistant"))
-		chatLines = append(chatLines, styleMuted.Render("Set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY to enable."))
+		chatLines = append(chatLines, styleMuted.Render(truncate("Set EMBER_BASE_URL,", innerW)))
+		chatLines = append(chatLines, styleMuted.Render(truncate("EMBER_MODEL, EMBER_API_KEY", innerW)))
 	} else {
 		modeLabel := m.ag.Config.Model
 		if m.ag.Config.Offline && !m.ag.Config.IsConfigured() {
@@ -101,9 +101,9 @@ func (m Model) renderLeftPane(w, h int) string {
 		if m.streaming {
 			chatLines = append(chatLines, styleMuted.Render("▌ streaming…"))
 		}
-		chatLines = append(chatLines, m.chatInput.View())
+		chatLines = append(chatLines, truncate(m.chatInput.View(), innerW))
 	}
-	chatBox := paneStyle(m.focus == focusChat, w, chatH).Render(strings.Join(chatLines, "\n"))
+	chatBox := paneStyle(m.focus == focusChat, w, chatH).MaxHeight(chatH).Render(strings.Join(chatLines, "\n"))
 
 	return lipgloss.JoinVertical(lipgloss.Left, treeBox, chatBox)
 }
@@ -144,7 +144,7 @@ func (m Model) renderRightPane(w, h int) string {
 	}
 
 	content := tabBar + "\n" + styleMuted.Render(strings.Repeat("─", innerW)) + "\n" + body
-	return paneStyle(m.focus == focusRight, w, h).Render(content)
+	return paneStyle(m.focus == focusRight, w, h).MaxHeight(h).Render(content)
 }
 
 func (m Model) renderTableTab(w, h int) string {
@@ -352,9 +352,15 @@ func (m Model) renderRelationsTab(w, h int) string {
 	}
 
 	var lines []string
-	lines = append(lines, styleBold.Render("Entity Relations (↑/↓ select, Enter open table)"))
+	lines = append(lines, styleBold.Render(truncate("Entity Relations (↑/↓ select, Enter open source, o open target)", w)))
 	lines = append(lines, "")
-	for i, e := range m.erEdges {
+	maxShow := maxInt(h-2, 1)
+	start := 0
+	if m.erCursor >= maxShow {
+		start = m.erCursor - maxShow + 1
+	}
+	for i := start; i < len(m.erEdges) && len(lines)-2 < maxShow; i++ {
+		e := m.erEdges[i]
 		prefix := "  "
 		st := styleText
 		arrow := styleAccent.Render(fmt.Sprintf("──%s──▶", e.FromCol))
@@ -432,6 +438,7 @@ func (m Model) renderHelpModal() string {
 		styleBold.Render("Global"),
 		"  [1-4]        Switch tabs (Table / Relations / SQL / OpenUI)",
 		"  [Tab]        Cycle focus (Tables Tree → AI Chat → Right Pane)",
+		"  [c]          Focus AI Chat prompt (when AI enabled)",
 		"  [b]          Collapse/expand left pane",
 		"  [?]          Toggle help",
 		"  [q] / Ctrl+C Quit",
@@ -457,12 +464,16 @@ func (m Model) renderHelpModal() string {
 }
 
 func (m Model) renderBottomBar() string {
-	keys := "[1-4] Tabs  [Tab] Switch Pane  [e] Edit  [/] Filter  [?] Help  [q] Quit"
+	keys := "[1-4] Tabs  [Tab] Pane  [c] AI  [e] Edit  [/] Filter  [?] Help  [q] Quit"
+	avail := m.width - len([]rune(keys)) - 5
+	if avail <= 6 {
+		return styleMuted.Render(truncate(keys, m.width))
+	}
 	msg := ""
 	if m.errMsg != "" {
-		msg = "  │  " + styleErr.Render(truncate(m.errMsg, maxInt(m.width-len(keys)-6, 10)))
+		msg = "  │  " + styleErr.Render(truncate(m.errMsg, avail))
 	} else if m.statusMsg != "" {
-		msg = "  │  " + styleOk.Render(truncate(m.statusMsg, maxInt(m.width-len(keys)-6, 10)))
+		msg = "  │  " + styleOk.Render(truncate(m.statusMsg, avail))
 	}
 	return styleMuted.Render(keys) + msg
 }

@@ -1,6 +1,7 @@
 package openuitui
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -505,8 +506,12 @@ func (ctx *RenderContext) renderEditableTable(n Node, width int, visited map[str
 }
 
 func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[string]bool) string {
-	// ConfirmChange(changeId, source, op, target, before, after) or ConfirmChange({change_id, ...})
-	var changeID, source, op, target string
+	// Supports:
+	// 1. ConfirmChange({change_id, source, op, target, before, after})
+	// 2. ConfirmChange(changeId, source, op, target, beforeObj, afterObj)
+	// 3. ConfirmChange(changeId, source, op, target, affectedCount, summary, beforeJson, afterJson) (prompt.txt)
+	var changeID, source, op, target, summary string
+	var affected float64
 	var before, after map[string]string
 
 	if len(n.Args) == 1 && n.Args[0].Kind == KindObject {
@@ -522,11 +527,22 @@ func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[str
 		source = ctx.argStr(n, 1)
 		op = ctx.argStr(n, 2)
 		target = ctx.argStr(n, 3)
-		if len(n.Args) > 4 {
-			before = ctx.nodeToFlatMap(n.Args[4], visited)
-		}
-		if len(n.Args) > 5 {
-			after = ctx.nodeToFlatMap(n.Args[5], visited)
+		if len(n.Args) > 4 && ctx.resolve(n.Args[4], visited).Kind == KindNumber {
+			affected = ctx.argNum(n, 4)
+			summary = ctx.argStr(n, 5)
+			if len(n.Args) > 6 {
+				before = ctx.nodeToFlatMap(n.Args[6], visited)
+			}
+			if len(n.Args) > 7 {
+				after = ctx.nodeToFlatMap(n.Args[7], visited)
+			}
+		} else {
+			if len(n.Args) > 4 {
+				before = ctx.nodeToFlatMap(n.Args[4], visited)
+			}
+			if len(n.Args) > 5 {
+				after = ctx.nodeToFlatMap(n.Args[5], visited)
+			}
 		}
 	}
 
@@ -542,7 +558,14 @@ func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[str
 	focused := ctx.isFocused(w)
 
 	var lines []string
-	lines = append(lines, styleAccent.Render(fmt.Sprintf("Proposed %s on %s.%s", strings.ToUpper(op), source, target)))
+	hdr := fmt.Sprintf("Proposed %s on %s.%s", strings.ToUpper(op), source, target)
+	if affected > 0 {
+		hdr += fmt.Sprintf(" (%.0f row)", affected)
+	}
+	lines = append(lines, styleAccent.Render(hdr))
+	if summary != "" {
+		lines = append(lines, styleMuted.Render(summary))
+	}
 	keys := unionKeys(before, after)
 	for _, k := range keys {
 		bVal, hasB := before[k]
@@ -1155,6 +1178,26 @@ func (ctx *RenderContext) asString(n Node, visited map[string]bool) string {
 
 func (ctx *RenderContext) nodeToFlatMap(n Node, visited map[string]bool) map[string]string {
 	n = ctx.resolve(n, visited)
+	if n.Kind == KindString && strings.TrimSpace(n.Str) != "" {
+		raw := strings.TrimSpace(n.Str)
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(raw), &obj); err == nil {
+			out := make(map[string]string, len(obj))
+			for k, v := range obj {
+				out[k] = fmt.Sprintf("%v", v)
+			}
+			return out
+		}
+		var arr []map[string]any
+		if err := json.Unmarshal([]byte(raw), &arr); err == nil && len(arr) > 0 {
+			out := make(map[string]string, len(arr[0]))
+			for k, v := range arr[0] {
+				out[k] = fmt.Sprintf("%v", v)
+			}
+			return out
+		}
+		return nil
+	}
 	if n.Kind != KindObject {
 		return nil
 	}

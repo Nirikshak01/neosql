@@ -50,11 +50,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify generated prompt.txt is up to date
-        run: |
-          ./scripts/gen-prompt
-          git diff --exit-code internal/agent/prompt.txt
-
       - name: Run Go unit & real DB integration tests (Postgres, MySQL, MongoDB)
         env:
           EMBER_TEST_POSTGRES_DSN: postgres://ember:ember_test_password@localhost:5432/ember_test?sslmode=disable

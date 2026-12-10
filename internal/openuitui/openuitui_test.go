@@ -113,3 +113,16 @@ conf = ConfirmChange("chg_1", "demo", "update", "customers", {"email": "old@x.co
 		t.Fatalf("expected ConfirmChange cancel for chg_1, got %+v", im2)
 	}
 }
+
+func TestConfirmChangePromptTxtSignature(t *testing.T) {
+	src := `
+root = Stack([conf])
+conf = ConfirmChange("chg_42", "demo", "update", "customers", 1, "Update email", "{\"email\":\"old@x.com\"}", "{\"email\":\"new@x.com\"}")
+`
+	out := Render(Parse(src), 80)
+	for _, want := range []string{"Proposed UPDATE on demo.customers (1 row)", "Update email", "- email: old@x.com", "+ email: new@x.com", "[ Apply ]", "[ Cancel ]"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in ConfirmChange output, got:\n%s", want, out)
+		}
+	}
+}

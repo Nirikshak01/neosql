@@ -2,10 +2,6 @@ version: 2
 
 project_name: ember
 
-before:
-  hooks:
-    - ./scripts/gen-prompt
-
 builds:
   - id: ember
     main: ./cmd/ember
