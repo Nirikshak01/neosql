@@ -1,0 +1,107 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/ember-db/ember/demo"
+	"github.com/ember-db/ember/internal/agent"
+	"github.com/ember-db/ember/internal/connectors"
+)
+
+func setupDemoModel(t *testing.T) Model {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := connectors.NewSQLiteConnector("demo", ":memory:", false)
+	if err != nil {
+		t.Fatalf("new sqlite: %v", err)
+	}
+	if err := conn.ExecInit(ctx, demo.ShopSQL); err != nil {
+		t.Fatalf("seed demo: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	reg := connectors.NewRegistry()
+	reg.Add(conn)
+	proposals := connectors.NewProposalStore()
+	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals}
+	ag := agent.NewAgent(runner, agent.LLMConfig{Offline: true})
+
+	m, err := New(ctx, reg, "demo", ag, proposals, false)
+	if err != nil {
+		t.Fatalf("tui.New: %v", err)
+	}
+	return m
+}
+
+func TestTUIInitialAndResize(t *testing.T) {
+	m := setupDemoModel(t)
+	v := m.View()
+	if !strings.Contains(v, "demo (sqlite)") || !strings.Contains(v, "[1] Table") {
+		t.Fatalf("expected initial TUI view to render source and tabs, got:\n%s", v)
+	}
+
+	// Small terminal resize should not panic
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
+	vSmall := updated.View()
+	if vSmall == "" {
+		t.Fatal("expected non-empty view after resize")
+	}
+}
+
+func TestTUIRelationsAndGuardedSQL(t *testing.T) {
+	m := setupDemoModel(t)
+
+	// Switch to [2] Relations
+	m2, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	vRel := m2.View()
+	if !strings.Contains(vRel, "┌orders┐") || !strings.Contains(vRel, "┌customers┐") {
+		t.Fatalf("expected ER diagram in Relations tab, got:\n%s", vRel)
+	}
+
+	// Switch to [3] SQL and run a guarded SELECT
+	m3, _ := m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	for _, r := range "SELECT COUNT(*) AS cnt FROM customers" {
+		m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	var cmd tea.Cmd
+	m3, cmd = m3.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected SQL execution command")
+	}
+	resMsg := cmd()
+	m3, _ = m3.Update(resMsg)
+	vSQL := m3.View()
+	if !strings.Contains(vSQL, "cnt") || !strings.Contains(vSQL, "200") {
+		t.Fatalf("expected SQL result count 200, got:\n%s", vSQL)
+	}
+}
+
+func TestTUIEditDiffAndUndo(t *testing.T) {
+	m := setupDemoModel(t)
+
+	// Move to second column (name) and edit
+	m1, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if !strings.Contains(m1.View(), "1 changes pending") {
+		t.Fatalf("expected 1 changes pending in footer, got:\n%s", m1.View())
+	}
+
+	// Open diff modal [v]
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	if !strings.Contains(m1.View(), "Before / After Diff") {
+		t.Fatalf("expected diff modal, got:\n%s", m1.View())
+	}
+
+	// Undo [u]
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	if strings.Contains(m1.View(), "1 changes pending") {
+		t.Fatal("expected pending change to be undone")
+	}
+}

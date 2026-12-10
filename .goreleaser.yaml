@@ -4,7 +4,6 @@ project_name: ember
 
 before:
   hooks:
-    - bash -c "cd web && npm ci && cd .. && ./scripts/build-web"
     - ./scripts/gen-prompt
 
 builds:

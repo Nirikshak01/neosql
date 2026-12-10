@@ -50,11 +50,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build web UI & embed widget
-        run: |
-          cd web && npm ci && npx tsc --noEmit && cd ..
-          ./scripts/build-web
-
       - name: Verify generated prompt.txt is up to date
         run: |
           ./scripts/gen-prompt
@@ -74,13 +69,6 @@ jobs:
           SIZE=$(stat -c%s ember)
           echo "Binary size: $SIZE bytes"
           test "$SIZE" -lt 26214400
-
-      - name: Playwright smoke test
-        working-directory: web
-        run: |
-          npm install --no-save @playwright/test
-          npx playwright install chromium
-          npx playwright test
 
   npm-smoke:
     strategy:
@@ -110,11 +98,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build web assets & target binary
+      - name: Build target binary
         shell: bash
         run: |
-          cd web && npm ci && cd ..
-          ./scripts/build-web
           mkdir -p "npm/${{ matrix.npm_pkg }}/bin"
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -ldflags="-s -w" -o "npm/${{ matrix.npm_pkg }}/bin/${{ matrix.bin }}" ./cmd/ember
       - name: Test npx ember-db --version

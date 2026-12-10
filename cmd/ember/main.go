@@ -3,27 +3,20 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"text/tabwriter"
-	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/ember-db/ember/demo"
 	"github.com/ember-db/ember/internal/agent"
 	"github.com/ember-db/ember/internal/connectors"
 	"github.com/ember-db/ember/internal/mcp"
-	"github.com/ember-db/ember/internal/server"
+	"github.com/ember-db/ember/internal/tui"
 	"github.com/spf13/cobra"
 )
 
@@ -36,15 +29,11 @@ type SavedSource struct {
 }
 
 var (
-	flagHost      string
-	flagPort      int
-	flagToken     string
 	flagBaseURL   string
 	flagModel     string
 	flagAPIKeyEnv string
 	flagNoSamples bool
 	flagReadOnly  bool
-	flagNoOpen    bool
 	flagOffline   bool
 )
 
@@ -52,25 +41,21 @@ func main() {
 	rootCmd := &cobra.Command{
 		Use:     "ember [database-url]",
 		Version: version,
-		Short:   "Talk to any data. Get the right screen.",
-		Long:    "Ember is a clean, minimal database studio for Postgres, MySQL, SQLite, MongoDB, and CSV with an optional OpenUI AI bar.",
+		Short:   "Pure terminal database studio + OpenUI Lang renderer",
+		Long:    "Ember is a clean, keyboard-first terminal database studio for Postgres, MySQL, SQLite, MongoDB, and CSV with an optional OpenUI AI pane.",
 		Args:    cobra.MaximumNArgs(1),
 		RunE:    runRoot,
 	}
 
-	rootCmd.PersistentFlags().StringVar(&flagHost, "host", "127.0.0.1", "Host interface to bind")
-	rootCmd.PersistentFlags().IntVar(&flagPort, "port", 7777, "HTTP port")
-	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "Access token (mandatory when --host is not loopback)")
 	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("EMBER_BASE_URL", "https://api.openai.com/v1"), "OpenAI-compatible API base URL")
 	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("EMBER_MODEL", "gpt-4o-mini"), "Model ID")
 	rootCmd.PersistentFlags().StringVar(&flagAPIKeyEnv, "api-key-env", "OPENAI_API_KEY", "Environment variable holding the LLM API key")
 	rootCmd.PersistentFlags().BoolVar(&flagNoSamples, "no-samples", false, "Do not send sample rows to the LLM")
 	rootCmd.PersistentFlags().BoolVar(&flagReadOnly, "read-only", false, "Disable all write/apply operations globally")
-	rootCmd.PersistentFlags().BoolVar(&flagNoOpen, "no-open", false, "Do not automatically open the browser")
 
 	demoCmd := &cobra.Command{
 		Use:   "demo",
-		Short: "Launch Ember with a seeded SQLite shop database (zero config)",
+		Short: "Launch Ember TUI with a seeded SQLite shop database (zero config)",
 		RunE:  runDemo,
 	}
 	demoCmd.Flags().BoolVar(&flagOffline, "offline", false, "Enable offline demo AI mode (no LLM key required)")
@@ -88,12 +73,6 @@ func main() {
 	connectCmd.Flags().StringVar(&connName, "name", "", "Name for this source")
 	connectCmd.Flags().BoolVar(&connRO, "read-only", false, "Mark this source read-only")
 
-	serveCmd := &cobra.Command{
-		Use:   "serve",
-		Short: "Serve configured data sources over HTTP",
-		RunE:  runServe,
-	}
-
 	var askSource, askFormat string
 	askCmd := &cobra.Command{
 		Use:   "ask <question>",
@@ -106,45 +85,13 @@ func main() {
 	askCmd.Flags().StringVar(&askSource, "source", "", "Source name")
 	askCmd.Flags().StringVar(&askFormat, "format", "table", "Output format: table | json | ui")
 
-	tokenCmd := buildTokenCmd()
-
-	var embedSource, embedOrigin, embedHost string
-	var embedAllowEdit bool
-	embedCmd := &cobra.Command{
-		Use:   "embed",
-		Short: "Print a script tag for embedding Ember in any website",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := server.EmberDataDir()
-			if err != nil {
-				return err
-			}
-			ts, err := server.NewTokenStore(dataDir)
-			if err != nil {
-				return err
-			}
-			if embedSource == "" {
-				embedSource = "demo"
-			}
-			raw, _, err := ts.Create(embedSource, !embedAllowEdit, embedOrigin, 30*24*time.Hour)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("<script src='%s/embed.js' data-token='%s' data-theme='auto'></script>\n", strings.TrimRight(embedHost, "/"), raw)
-			return nil
-		},
-	}
-	embedCmd.Flags().StringVar(&embedSource, "source", "demo", "Target source")
-	embedCmd.Flags().StringVar(&embedOrigin, "origin", "*", "Allowed origin")
-	embedCmd.Flags().BoolVar(&embedAllowEdit, "allow-edit", false, "Allow write proposals/applies")
-	embedCmd.Flags().StringVar(&embedHost, "url", "http://127.0.0.1:7777", "Public base URL of your Ember server")
-
 	mcpCmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run a stdio MCP server exposing list_sources, describe, query, propose_change",
 		RunE:  runMCP,
 	}
 
-	rootCmd.AddCommand(demoCmd, connectCmd, serveCmd, askCmd, tokenCmd, embedCmd, mcpCmd)
+	rootCmd.AddCommand(demoCmd, connectCmd, askCmd, mcpCmd)
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
@@ -156,6 +103,18 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func emberDataDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, ".ember")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func runRoot(cmd *cobra.Command, args []string) error {
@@ -170,17 +129,12 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		reg := connectors.NewRegistry()
 		reg.Add(conn)
 		defer reg.CloseAll()
-
-		dataDir, err := server.EmberDataDir()
-		if err != nil {
-			return err
-		}
-		return startHTTPServer(ctx, reg, dataDir, conn.Engine(), name)
+		return launchTUI(ctx, reg, name)
 	}
 
 	sources, _ := loadSavedSources()
 	if len(sources) == 0 {
-		fmt.Println("Welcome to ember — Database Studio + OpenUI.")
+		fmt.Println("Welcome to ember — Pure Terminal Database Studio + OpenUI.")
 		fmt.Print("Paste a database URL / CSV path (or press Enter for zero-config demo): ")
 		reader := bufio.NewReader(os.Stdin)
 		line, _ := reader.ReadString('\n')
@@ -190,7 +144,17 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		}
 		return runRoot(cmd, []string{line})
 	}
-	return runServe(cmd, args)
+
+	reg, err := openConfiguredRegistry(ctx)
+	if err != nil {
+		return err
+	}
+	defer reg.CloseAll()
+	list := reg.List()
+	if len(list) == 0 {
+		return fmt.Errorf("no sources connected; run `ember <database-url>` or `ember demo`")
+	}
+	return launchTUI(ctx, reg, list[0].Name)
 }
 
 func deriveSourceName(dsnOrFile string) string {
@@ -219,7 +183,7 @@ func runDemo(cmd *cobra.Command, args []string) error {
 	reg := connectors.NewRegistry()
 	defer reg.CloseAll()
 
-	dataDir, err := server.EmberDataDir()
+	dataDir, err := emberDataDir()
 	if err != nil {
 		return err
 	}
@@ -239,7 +203,26 @@ func runDemo(cmd *cobra.Command, args []string) error {
 		}
 	}
 	reg.Add(conn)
-	return startHTTPServer(ctx, reg, dataDir, "sqlite", "demo")
+	return launchTUI(ctx, reg, "demo")
+}
+
+func launchTUI(ctx context.Context, reg *connectors.Registry, sourceName string) error {
+	proposals := connectors.NewProposalStore()
+	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: flagNoSamples}
+	ag := agent.NewAgent(runner, agent.LLMConfig{
+		BaseURL:   flagBaseURL,
+		Model:     flagModel,
+		APIKeyEnv: flagAPIKeyEnv,
+		Offline:   flagOffline,
+	})
+
+	m, err := tui.New(ctx, reg, sourceName, ag, proposals, flagReadOnly)
+	if err != nil {
+		return err
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err = p.Run()
+	return err
 }
 
 func runConnect(ctx context.Context, dsnOrFile, name string, readOnly bool) error {
@@ -268,25 +251,6 @@ func runConnect(ctx context.Context, dsnOrFile, name string, readOnly bool) erro
 	return nil
 }
 
-func runServe(cmd *cobra.Command, args []string) error {
-	ctx := cmd.Context()
-	dataDir, err := server.EmberDataDir()
-	if err != nil {
-		return err
-	}
-	reg, err := openConfiguredRegistry(ctx)
-	if err != nil {
-		return err
-	}
-	defer reg.CloseAll()
-
-	list := reg.List()
-	if len(list) == 0 {
-		return fmt.Errorf("no sources connected; run `ember <database-url>` or `ember demo`")
-	}
-	return startHTTPServer(ctx, reg, dataDir, list[0].Engine, list[0].Name)
-}
-
 func openConfiguredRegistry(ctx context.Context) (*connectors.Registry, error) {
 	reg := connectors.NewRegistry()
 	sources, _ := loadSavedSources()
@@ -299,95 +263,6 @@ func openConfiguredRegistry(ctx context.Context) (*connectors.Registry, error) {
 		reg.Add(c)
 	}
 	return reg, nil
-}
-
-func isLoopbackHost(h string) bool {
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
-}
-
-func startHTTPServer(ctx context.Context, reg *connectors.Registry, dataDir, engine, dbName string) error {
-	loopback := isLoopbackHost(flagHost)
-	srvToken := flagToken
-	if !loopback && srvToken == "" {
-		b := make([]byte, 24)
-		_, _ = rand.Read(b)
-		srvToken = hex.EncodeToString(b)
-	}
-
-	ts, err := server.NewTokenStore(dataDir)
-	if err != nil {
-		return err
-	}
-	vs, err := server.NewViewStore(dataDir)
-	if err != nil {
-		return err
-	}
-
-	proposals := connectors.NewProposalStore()
-	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: flagNoSamples}
-	ag := agent.NewAgent(runner, agent.LLMConfig{
-		BaseURL:   flagBaseURL,
-		Model:     flagModel,
-		APIKeyEnv: flagAPIKeyEnv,
-		Offline:   flagOffline,
-	})
-	srv := server.NewServer(reg, ag, ts, vs, flagReadOnly)
-	srv.Proposals = proposals
-	srv.ServerToken = srvToken
-	srv.AllowCORS = loopback
-
-	addr := fmt.Sprintf("%s:%d", flagHost, flagPort)
-	displayHost := flagHost
-	if displayHost == "0.0.0.0" {
-		displayHost = "127.0.0.1"
-	}
-	accessURL := fmt.Sprintf("http://%s:%d", displayHost, flagPort)
-	if srvToken != "" {
-		accessURL += "/?token=" + srvToken
-	}
-
-	aiStatus := "off (studio mode)"
-	if ag.Config.IsConfigured() {
-		aiStatus = fmt.Sprintf("on (%s)", ag.Config.Model)
-	} else if flagOffline {
-		aiStatus = "offline demo"
-	}
-
-	fmt.Printf("ember v%s ready\n", version)
-	fmt.Printf("  engine:    %s\n", engine)
-	fmt.Printf("  database:  %s\n", dbName)
-	fmt.Printf("  url:       %s\n", accessURL)
-	fmt.Printf("  ai:        %s\n", aiStatus)
-	fmt.Printf("  read-only: %v\n", flagReadOnly)
-
-	httpSrv := &http.Server{
-		Addr:    addr,
-		Handler: srv.Handler(),
-	}
-
-	if !flagNoOpen && loopback {
-		go openBrowser(accessURL)
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errCh <- err
-		}
-	}()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case <-ctx.Done():
-	case <-sigCh:
-	case err := <-errCh:
-		return err
-	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return httpSrv.Shutdown(shutCtx)
 }
 
 func runAsk(ctx context.Context, question, source, format string) error {
@@ -499,104 +374,8 @@ func runMCP(cmd *cobra.Command, args []string) error {
 	return srv.Serve(ctx, os.Stdin, os.Stdout)
 }
 
-func buildTokenCmd() *cobra.Command {
-	tokenCmd := &cobra.Command{
-		Use:   "token",
-		Short: "Manage scoped embed tokens",
-	}
-
-	var src, origin, ttlStr string
-	var ro, allowEdit bool
-	createCmd := &cobra.Command{
-		Use:   "create",
-		Short: "Create a scoped embed token",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := server.EmberDataDir()
-			if err != nil {
-				return err
-			}
-			ts, err := server.NewTokenStore(dataDir)
-			if err != nil {
-				return err
-			}
-			ttl := 30 * 24 * time.Hour
-			if ttlStr != "" {
-				if strings.HasSuffix(ttlStr, "d") {
-					var days int
-					if _, err := fmt.Sscanf(ttlStr, "%dd", &days); err == nil {
-						ttl = time.Duration(days) * 24 * time.Hour
-					}
-				} else if d, err := time.ParseDuration(ttlStr); err == nil {
-					ttl = d
-				}
-			}
-			effectiveRO := true
-			if allowEdit && !ro {
-				effectiveRO = false
-			}
-			raw, tok, err := ts.Create(src, effectiveRO, origin, ttl)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("ID:        %s\nSource:    %s\nReadOnly:  %v\nOrigin:    %s\nExpiresAt: %s\nToken:     %s\n",
-				tok.ID, tok.Source, tok.ReadOnly, tok.Origin, tok.ExpiresAt.Format(time.RFC3339), raw)
-			return nil
-		},
-	}
-	createCmd.Flags().StringVar(&src, "source", "demo", "Allowed source")
-	createCmd.Flags().BoolVar(&ro, "read-only", true, "Read-only token")
-	createCmd.Flags().BoolVar(&allowEdit, "allow-edit", false, "Allow mutations via ConfirmChange")
-	createCmd.Flags().StringVar(&origin, "origin", "*", "Allowed origin URL")
-	createCmd.Flags().StringVar(&ttlStr, "ttl", "30d", "Token TTL (e.g. 30d, 24h)")
-
-	listCmd := &cobra.Command{
-		Use:   "list",
-		Short: "List issued tokens",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := server.EmberDataDir()
-			if err != nil {
-				return err
-			}
-			ts, err := server.NewTokenStore(dataDir)
-			if err != nil {
-				return err
-			}
-			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "ID\tSOURCE\tREAD_ONLY\tORIGIN\tREVOKED\tEXPIRES")
-			for _, t := range ts.List() {
-				fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%v\t%s\n", t.ID, t.Source, t.ReadOnly, t.Origin, t.Revoked, t.ExpiresAt.Format(time.RFC3339))
-			}
-			return w.Flush()
-		},
-	}
-
-	revokeCmd := &cobra.Command{
-		Use:   "revoke <id>",
-		Short: "Revoke a token by ID",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := server.EmberDataDir()
-			if err != nil {
-				return err
-			}
-			ts, err := server.NewTokenStore(dataDir)
-			if err != nil {
-				return err
-			}
-			if err := ts.Revoke(args[0]); err != nil {
-				return err
-			}
-			fmt.Printf("Revoked %s\n", args[0])
-			return nil
-		},
-	}
-
-	tokenCmd.AddCommand(createCmd, listCmd, revokeCmd)
-	return tokenCmd
-}
-
 func sourcesFilePath() (string, error) {
-	dir, err := server.EmberDataDir()
+	dir, err := emberDataDir()
 	if err != nil {
 		return "", err
 	}
@@ -627,18 +406,4 @@ func saveSources(list []SavedSource) error {
 		return err
 	}
 	return os.WriteFile(p, b, 0o600)
-}
-
-func openBrowser(url string) {
-	time.Sleep(350 * time.Millisecond)
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	_ = cmd.Start()
 }

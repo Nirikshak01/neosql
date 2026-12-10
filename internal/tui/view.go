@@ -1,0 +1,482 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/ember-db/ember/internal/connectors"
+)
+
+func (m Model) View() string {
+	if m.width < 20 || m.height < 8 {
+		return "Terminal too small"
+	}
+
+	if m.showHelp {
+		return m.renderHelpModal()
+	}
+	if m.showDiff {
+		return m.renderDiffModal()
+	}
+
+	bodyH := maxInt(m.height-2, 6)
+	var mainArea string
+	if m.leftCollapsed {
+		mainArea = m.renderRightPane(m.width, bodyH)
+	} else {
+		lw := m.leftPaneWidth()
+		rw := m.rightPaneWidth()
+		left := m.renderLeftPane(lw, bodyH)
+		right := m.renderRightPane(rw, bodyH)
+		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+	}
+
+	footer := m.renderBottomBar()
+	return lipgloss.JoinVertical(lipgloss.Left, mainArea, footer)
+}
+
+func (m Model) renderLeftPane(w, h int) string {
+	innerW := maxInt(w-4, 14)
+	treeH := maxInt(h*55/100, 6)
+	chatH := maxInt(h-treeH-2, 4)
+
+	// Top: Source & Tables tree
+	roTag := ""
+	if m.readOnly {
+		roTag = " [RO]"
+	}
+	header := styleAccent.Render(fmt.Sprintf("● %s (%s)%s", m.sourceName, m.schema.Engine, roTag))
+	var treeLines []string
+	treeLines = append(treeLines, header)
+	if m.schema != nil {
+		maxItems := maxInt(treeH-3, 1)
+		start := 0
+		if m.selectedTableIdx >= maxItems {
+			start = m.selectedTableIdx - maxItems + 1
+		}
+		for i := start; i < len(m.schema.Tables) && len(treeLines)-1 < maxItems; i++ {
+			t := m.schema.Tables[i]
+			prefix := "  "
+			st := styleText
+			if i == m.selectedTableIdx {
+				prefix = "▶ "
+				st = styleAccent
+			}
+			label := fmt.Sprintf("%s (%d)", t.Name, t.RowCount)
+			treeLines = append(treeLines, st.Render(prefix+truncate(label, innerW-2)))
+		}
+	}
+	treeBox := paneStyle(m.focus == focusTree, w, treeH).Render(strings.Join(treeLines, "\n"))
+
+	// Bottom: Optional AI Chat pane
+	var chatLines []string
+	aiEnabled := m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline)
+	if !aiEnabled {
+		chatLines = append(chatLines, styleBold.Render("AI Assistant"))
+		chatLines = append(chatLines, styleMuted.Render("Set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY to enable."))
+	} else {
+		modeLabel := m.ag.Config.Model
+		if m.ag.Config.Offline && !m.ag.Config.IsConfigured() {
+			modeLabel = "offline demo"
+		}
+		chatLines = append(chatLines, styleBold.Render("AI · "+truncate(modeLabel, innerW-5)))
+		histAvail := maxInt(chatH-4, 1)
+		start := 0
+		if len(m.chatHistory) > histAvail {
+			start = len(m.chatHistory) - histAvail
+		}
+		for _, entry := range m.chatHistory[start:] {
+			switch entry.Role {
+			case "user":
+				chatLines = append(chatLines, styleAccent.Render("> "+truncate(entry.Text, innerW-2)))
+			case "tool":
+				chatLines = append(chatLines, styleMuted.Render("  "+truncate(entry.Text, innerW-2)))
+			case "error":
+				chatLines = append(chatLines, styleErr.Render("! "+truncate(entry.Text, innerW-2)))
+			default:
+				chatLines = append(chatLines, styleOk.Render("✓ "+truncate(entry.Text, innerW-2)))
+			}
+		}
+		if m.streaming {
+			chatLines = append(chatLines, styleMuted.Render("▌ streaming…"))
+		}
+		chatLines = append(chatLines, m.chatInput.View())
+	}
+	chatBox := paneStyle(m.focus == focusChat, w, chatH).Render(strings.Join(chatLines, "\n"))
+
+	return lipgloss.JoinVertical(lipgloss.Left, treeBox, chatBox)
+}
+
+func (m Model) renderRightPane(w, h int) string {
+	innerW := maxInt(w-4, 20)
+	innerH := maxInt(h-4, 4)
+
+	tabs := []struct {
+		kind  tabKind
+		label string
+	}{
+		{tabTable, "[1] Table"},
+		{tabRelations, "[2] Relations"},
+		{tabSQL, "[3] SQL"},
+		{tabOpenUI, "[4] OpenUI"},
+	}
+	var tabParts []string
+	for _, tb := range tabs {
+		if tb.kind == m.activeTab {
+			tabParts = append(tabParts, styleTabActive.Render(tb.label))
+		} else {
+			tabParts = append(tabParts, styleTabIdle.Render(tb.label))
+		}
+	}
+	tabBar := strings.Join(tabParts, "   ")
+
+	var body string
+	switch m.activeTab {
+	case tabTable:
+		body = m.renderTableTab(innerW, innerH-2)
+	case tabRelations:
+		body = m.renderRelationsTab(innerW, innerH-2)
+	case tabSQL:
+		body = m.renderSQLTab(innerW, innerH-2)
+	case tabOpenUI:
+		body = m.renderOpenUITab(innerW, innerH-2)
+	}
+
+	content := tabBar + "\n" + styleMuted.Render(strings.Repeat("─", innerW)) + "\n" + body
+	return paneStyle(m.focus == focusRight, w, h).Render(content)
+}
+
+func (m Model) renderTableTab(w, h int) string {
+	tm, ok := m.currentTable()
+	if !ok {
+		return styleMuted.Render("No tables found.")
+	}
+
+	var lines []string
+
+	// Header info + active filter/edit bar
+	roNotice := ""
+	if m.readOnly {
+		roNotice = " · Read-Only"
+	} else if len(tm.PrimaryKey) == 0 {
+		roNotice = " · Read-Only (no PK)"
+	}
+	metaLine := styleBold.Render(tm.Name) + styleMuted.Render(fmt.Sprintf(" (%d rows · Page %d%s)", tm.RowCount, m.page+1, roNotice))
+	if m.filterText != "" {
+		metaLine += "  " + styleAccent.Render("Filter: "+m.filterText)
+	}
+	lines = append(lines, truncate(metaLine, w))
+
+	if m.mode == modeFilter {
+		lines = append(lines, styleAccent.Render("Filter: ")+m.filterInput.View())
+	} else if m.mode == modeEditCell {
+		lines = append(lines, styleAccent.Render("Edit cell: ")+m.editInput.View())
+	} else if m.mode == modeAddRow {
+		col := tm.Columns[m.addColIdx]
+		lines = append(lines, styleAccent.Render(fmt.Sprintf("Add row (%d/%d) %s: ", m.addColIdx+1, len(tm.Columns), col.Name))+m.editInput.View())
+	}
+
+	// Grid
+	gridH := maxInt(h-4, 3)
+	if m.tableResult != nil && len(m.tableResult.Columns) > 0 {
+		lines = append(lines, m.renderInteractiveGrid(m.tableResult, tm.Columns, w, gridH))
+	} else {
+		lines = append(lines, styleMuted.Render("(no rows)"))
+	}
+
+	// Footer: pending changes + Referenced by
+	var footerParts []string
+	if len(m.pendingChanges) > 0 {
+		footerParts = append(footerParts, styleAccent.Render(fmt.Sprintf("%d changes pending [v] Diff/Apply [u] Undo", len(m.pendingChanges))))
+	}
+	refs := referencedBy(m.schema, tm.Name)
+	if len(refs) > 0 {
+		var rStr []string
+		for _, r := range refs {
+			rStr = append(rStr, fmt.Sprintf("%s (%d)", r.Table, r.Rows))
+		}
+		footerParts = append(footerParts, styleMuted.Render("Referenced by: "+strings.Join(rStr, ", ")))
+	}
+	if len(footerParts) > 0 {
+		lines = append(lines, strings.Join(footerParts, "  │  "))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderInteractiveGrid(res *connectors.QueryResult, colMeta []connectors.ColumnMeta, w, maxRows int) string {
+	cols := res.Columns
+	if len(cols) == 0 {
+		return ""
+	}
+
+	// Build badge map
+	badges := make(map[string]string)
+	for _, cm := range colMeta {
+		var b string
+		if cm.PrimaryKey {
+			b += "*"
+		}
+		if cm.ForeignKey != "" {
+			b += "→"
+		}
+		badges[cm.Name] = b
+	}
+
+	// Calculate visible column window based on width
+	colW := make([]int, len(cols))
+	for i, c := range cols {
+		hdr := c + badges[c]
+		if m.sortCol == c {
+			if m.sortDir == "ASC" {
+				hdr += "▲"
+			} else {
+				hdr += "▼"
+			}
+		}
+		cw := len([]rune(hdr))
+		for _, r := range res.Rows {
+			if i < len(r) && r[i] != nil {
+				l := len([]rune(fmt.Sprintf("%v", r[i])))
+				if l > cw {
+					cw = l
+				}
+			}
+		}
+		if cw > 24 {
+			cw = 24
+		}
+		if cw < 4 {
+			cw = 4
+		}
+		colW[i] = cw
+	}
+
+	// Determine visible column slice keeping cursorCol in view
+	startCol := 0
+	endCol := len(cols)
+	usedW := 1
+	for i := m.cursorCol; i < len(cols); i++ {
+		usedW += colW[i] + 3
+		if usedW > w && i > m.cursorCol {
+			endCol = i
+			break
+		}
+	}
+	if usedW <= w {
+		// Expand left if room
+		for i := m.cursorCol - 1; i >= 0; i-- {
+			if usedW+colW[i]+3 <= w {
+				usedW += colW[i] + 3
+				startCol = i
+			} else {
+				startCol = i + 1
+				break
+			}
+		}
+	} else {
+		startCol = m.cursorCol
+	}
+
+	visCols := cols[startCol:endCol]
+	visW := colW[startCol:endCol]
+
+	// Header row
+	var hdrCells []string
+	for i, c := range visCols {
+		hdr := c + badges[c]
+		if m.sortCol == c {
+			if m.sortDir == "ASC" {
+				hdr += "▲"
+			} else {
+				hdr += "▼"
+			}
+		}
+		hdrCells = append(hdrCells, styleBold.Render(fmt.Sprintf("%-*s", visW[i], truncate(hdr, visW[i]))))
+	}
+	var out []string
+	out = append(out, " "+strings.Join(hdrCells, styleMuted.Render(" │ ")))
+	out = append(out, styleMuted.Render(strings.Repeat("─", minInt(w, usedW))))
+
+	// Visible row window
+	visRowCap := maxInt(maxRows-2, 1)
+	startRow := 0
+	if m.cursorRow >= visRowCap {
+		startRow = m.cursorRow - visRowCap + 1
+	}
+	for ri := startRow; ri < len(res.Rows) && ri < startRow+visRowCap; ri++ {
+		r := res.Rows[ri]
+		var cells []string
+		for ci := startCol; ci < endCol; ci++ {
+			val := ""
+			if ci < len(r) && r[ci] != nil {
+				val = fmt.Sprintf("%v", r[ci])
+			}
+			padded := fmt.Sprintf("%-*s", visW[ci-startCol], truncate(val, visW[ci-startCol]))
+			if ri == m.cursorRow && ci == m.cursorCol {
+				cells = append(cells, styleCellSelected.Render(padded))
+			} else if ri == m.cursorRow {
+				cells = append(cells, styleRowSelected.Render(padded))
+			} else {
+				cells = append(cells, styleText.Render(padded))
+			}
+		}
+		out = append(out, " "+strings.Join(cells, styleMuted.Render(" │ ")))
+	}
+	return strings.Join(out, "\n")
+}
+
+func (m Model) renderRelationsTab(w, h int) string {
+	if m.schema == nil {
+		return styleMuted.Render("No schema loaded.")
+	}
+	if m.schema.Engine == "mongo" {
+		var lines []string
+		lines = append(lines, styleBold.Render("MongoDB Collections (no foreign-key relations inferred)"))
+		lines = append(lines, "")
+		for i, t := range m.schema.Tables {
+			prefix := "  "
+			st := styleText
+			if i == m.erCursor {
+				prefix = "▶ "
+				st = styleAccent
+			}
+			lines = append(lines, st.Render(fmt.Sprintf("%s┌%s┐ (%d docs)", prefix, t.Name, t.RowCount)))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	if len(m.erEdges) == 0 {
+		return styleMuted.Render("No foreign-key relationships found in schema.")
+	}
+
+	var lines []string
+	lines = append(lines, styleBold.Render("Entity Relations (↑/↓ select, Enter open table)"))
+	lines = append(lines, "")
+	for i, e := range m.erEdges {
+		prefix := "  "
+		st := styleText
+		arrow := styleAccent.Render(fmt.Sprintf("──%s──▶", e.FromCol))
+		if i == m.erCursor {
+			prefix = styleAccent.Render("▶ ")
+			st = styleBold
+		}
+		line := fmt.Sprintf("%s%s %s %s",
+			prefix,
+			st.Render("┌"+e.FromTable+"┐"),
+			arrow,
+			st.Render("┌"+e.ToTable+"┐"),
+		)
+		lines = append(lines, truncate(line, w))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderSQLTab(w, h int) string {
+	var lines []string
+	promptLabel := "SQL (read-only) [i] Edit  [x] CSV  [X] JSON"
+	if m.mode == modeSQLEdit {
+		promptLabel = "SQL Editor ([Enter] Run  [↑/↓] History  [Esc] Cancel)"
+	}
+	lines = append(lines, styleBold.Render(promptLabel))
+	lines = append(lines, m.sqlInput.View())
+	lines = append(lines, styleMuted.Render(strings.Repeat("─", w)))
+
+	if m.sqlErr != "" {
+		lines = append(lines, styleErr.Render("Error: "+m.sqlErr))
+	} else if m.sqlResult != nil {
+		lines = append(lines, m.renderInteractiveGrid(m.sqlResult, nil, w, maxInt(h-4, 3)))
+	} else {
+		lines = append(lines, styleMuted.Render("Press [i] to write a SELECT query."))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderOpenUITab(w, h int) string {
+	if m.openui.Raw() == "" {
+		if m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline) {
+			return styleMuted.Render("Ask a question in the left AI prompt pane (press [Tab] to focus) to render live OpenUI charts, tables, and diffs here.")
+		}
+		return styleMuted.Render("OpenUI Canvas — Set EMBER_BASE_URL, EMBER_MODEL, EMBER_API_KEY (or run `ember demo --offline`) to stream OpenUI Lang widgets.")
+	}
+	return m.openui.View()
+}
+
+func (m Model) renderDiffModal() string {
+	var lines []string
+	lines = append(lines, styleAccent.Render(fmt.Sprintf("Pending Changes (%d) — Before / After Diff", len(m.pendingChanges))))
+	lines = append(lines, "")
+	for i, prev := range m.diffPreviews {
+		lines = append(lines, styleBold.Render(fmt.Sprintf("%d. %s %s", i+1, strings.ToUpper(string(prev.Change.Op)), prev.Change.Target)))
+		if len(prev.Before) > 0 {
+			for k, v := range prev.Before[0] {
+				lines = append(lines, styleErr.Render(fmt.Sprintf("   - %s: %v", k, v)))
+			}
+		}
+		if len(prev.After) > 0 {
+			for k, v := range prev.After[0] {
+				lines = append(lines, styleOk.Render(fmt.Sprintf("   + %s: %v", k, v)))
+			}
+		}
+		lines = append(lines, "")
+	}
+	lines = append(lines, styleAccent.Render("[y/Enter] Apply   [u] Undo Last   [Esc] Close"))
+	return paneStyle(true, m.width, m.height-1).Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) renderHelpModal() string {
+	help := []string{
+		styleAccent.Render("Ember Terminal Studio — Keyboard Shortcuts"),
+		"",
+		styleBold.Render("Global"),
+		"  [1-4]        Switch tabs (Table / Relations / SQL / OpenUI)",
+		"  [Tab]        Cycle focus (Tables Tree → AI Chat → Right Pane)",
+		"  [b]          Collapse/expand left pane",
+		"  [?]          Toggle help",
+		"  [q] / Ctrl+C Quit",
+		"",
+		styleBold.Render("[1] Table"),
+		"  [↑↓←→/hjkl]  Move cell cursor",
+		"  [n] / [p]    Next / Previous 50-row page",
+		"  [s]          Sort column (ASC / DESC / none)",
+		"  [/]          Filter rows (substring or col=val)",
+		"  [e] / [a]    Inline edit cell / Add row (requires PK)",
+		"  [d]          Queue delete row (requires PK)",
+		"  [v] / [u]    View diff & Apply / Undo last pending change",
+		"  [g] / Enter  Jump to referenced Foreign Key row",
+		"  [x] / [X]    Export current view to CSV / JSON",
+		"",
+		styleBold.Render("[3] SQL & [4] OpenUI"),
+		"  [i] / Enter  Edit & run guarded read-only SQL",
+		"  [Space/Enter] Interact with OpenUI Select / ConfirmChange",
+		"",
+		styleMuted.Render("Press [Esc] or [?] to close."),
+	}
+	return paneStyle(true, m.width, m.height-1).Render(strings.Join(help, "\n"))
+}
+
+func (m Model) renderBottomBar() string {
+	keys := "[1-4] Tabs  [Tab] Switch Pane  [e] Edit  [/] Filter  [?] Help  [q] Quit"
+	msg := ""
+	if m.errMsg != "" {
+		msg = "  │  " + styleErr.Render(truncate(m.errMsg, maxInt(m.width-len(keys)-6, 10)))
+	} else if m.statusMsg != "" {
+		msg = "  │  " + styleOk.Render(truncate(m.statusMsg, maxInt(m.width-len(keys)-6, 10)))
+	}
+	return styleMuted.Render(keys) + msg
+}
+
+func truncate(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 1 {
+		return string(r[:max])
+	}
+	return string(r[:max-1]) + "…"
+}
