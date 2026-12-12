@@ -129,11 +129,12 @@ conf = ConfirmChange("chg_42", "demo", "update", "customers", 1, "Update email",
 
 func TestLiveQueryEvalAndSteps(t *testing.T) {
 	src := `
-root = Stack([stats, flow, chart])
+root = Stack([stats, flow, chart, tbl])
 q = Query("query", {"source": "store", "statement": "SELECT 'Audio' AS cat, 12000 AS rev"}, {"columns": [], "rows": []})
 stats = StatRow([{"label": "Top", "value": "₹" + q.rows[0][1], "highlight": true}])
 flow = Steps([StepsItem("categories", "5 rows"), StepsItem("products", "18 rows")])
-chart = BarChart(@Each(q.rows, "r", r[0]), [Series("Rev", @Each(q.rows, "r", r[1]))])
+chart = BarChart(q.rows.cat, [Series("Rev", q.rows.rev)])
+tbl = Table([Col("Category", q.rows.cat), Col("Revenue", q.rows.rev, "number")])
 `
 	m := NewModel(80, 40)
 	m.SetQueryExecutor(func(source, stmt string) (map[string]any, error) {

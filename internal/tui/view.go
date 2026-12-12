@@ -106,9 +106,7 @@ func (m Model) renderRightPane(w, h int) string {
 		label string
 	}{
 		{tabTable, "[1] Dashboard"},
-		{tabRelations, "[2] Relations"},
-		{tabSQL, "[3] SQL"},
-		{tabOpenUI, "[4] OpenUI"},
+		{tabOpenUI, "[2] OpenUI"},
 	}
 	var tabParts []string
 	for _, tb := range tabs {
@@ -124,10 +122,6 @@ func (m Model) renderRightPane(w, h int) string {
 	switch m.activeTab {
 	case tabTable:
 		body = m.renderTableTab(innerW, innerH-2)
-	case tabRelations:
-		body = m.renderRelationsTab(innerW, innerH-2)
-	case tabSQL:
-		body = m.renderSQLTab(innerW, innerH-2)
 	case tabOpenUI:
 		body = m.renderOpenUITab(innerW, innerH-2)
 	}
@@ -192,8 +186,11 @@ func (m Model) renderTableTab(w, h int) string {
 		lines = append(lines, styleAccent.Render(fmt.Sprintf("Add row (%d/%d) %s: ", m.addColIdx+1, len(tm.Columns), col.Name))+m.editInput.View())
 	}
 
-	// Grid
+	// Active table grid (takes up to ~half height when multiple tables exist)
 	gridH := maxInt(h-9, 3)
+	if m.schema != nil && len(m.schema.Tables) > 1 && h >= 22 {
+		gridH = maxInt((h-9)/2, 6)
+	}
 	if m.tableResult != nil && len(m.tableResult.Columns) > 0 {
 		lines = append(lines, m.renderInteractiveGrid(m.tableResult, tm.Columns, w, gridH))
 	} else {
@@ -217,7 +214,36 @@ func (m Model) renderTableTab(w, h int) string {
 		lines = append(lines, strings.Join(footerParts, "  │  "))
 	}
 
+	// Render remaining database tables as live preview blocks below
+	if m.schema != nil && len(m.schema.Tables) > 1 && m.allTables != nil {
+		used := len(strings.Split(strings.Join(lines, "\n"), "\n"))
+		remH := h - used - 1
+		for i, t := range m.schema.Tables {
+			if i == m.selectedTableIdx || remH < 5 {
+				continue
+			}
+			res := m.allTables[t.Name]
+			if res == nil || len(res.Columns) == 0 {
+				continue
+			}
+			lines = append(lines, "")
+			lines = append(lines, styleBold.Render(t.Name)+styleMuted.Render(fmt.Sprintf(" (%d rows)", t.RowCount)))
+			previewRows := minInt(4, maxInt(remH-4, 2))
+			lines = append(lines, m.renderPreviewGrid(res, t.Columns, w, previewRows))
+			used = len(strings.Split(strings.Join(lines, "\n"), "\n"))
+			remH = h - used - 1
+		}
+	}
+
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderPreviewGrid(res *connectors.QueryResult, colMeta []connectors.ColumnMeta, w, maxRows int) string {
+	savedRow, savedCol := m.cursorRow, m.cursorCol
+	m.cursorRow, m.cursorCol = -1, 0
+	out := m.renderInteractiveGrid(res, colMeta, w, maxRows+2)
+	m.cursorRow, m.cursorCol = savedRow, savedCol
+	return out
 }
 
 func (m Model) renderInteractiveGrid(res *connectors.QueryResult, colMeta []connectors.ColumnMeta, w, maxRows int) string {
@@ -451,7 +477,7 @@ func (m Model) renderHelpModal() string {
 		styleAccent.Render("NeoSQL Terminal Studio — Keyboard Shortcuts"),
 		"",
 		styleBold.Render("Global"),
-		"  [1-4]        Switch tabs (Dashboard / Relations / SQL / OpenUI)",
+		"  [1-2]        Switch tabs (Dashboard / OpenUI)",
 		"  [Tab]        Switch focus (AI Chat <-> Right Pane)",
 		"  [c]          Focus AI Chat prompt (Enter send, Shift+Enter newline)",
 		"  [b]          Collapse/expand left AI Chat pane",
@@ -480,7 +506,7 @@ func (m Model) renderHelpModal() string {
 }
 
 func (m Model) renderBottomBar() string {
-	keys := "[1-4] Tabs  [Tab] Pane  [c] AI  [e] Edit  [/] Filter  [?] Help  [q] Quit"
+	keys := "[1-2] Tabs  [Tab] Pane  [t] Table  [c] AI  [e] Edit  [/] Filter  [?] Help  [q] Quit"
 	avail := m.width - len([]rune(keys)) - 5
 	if avail <= 6 {
 		return styleMuted.Render(truncate(keys, m.width))

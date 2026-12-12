@@ -51,32 +51,29 @@ func TestTUIInitialAndResize(t *testing.T) {
 	}
 }
 
-func TestTUIRelationsAndGuardedSQL(t *testing.T) {
+func TestTUIDashboardMultiTableAndSwitch(t *testing.T) {
 	m := setupDemoModel(t)
-
-	// Switch to [2] Relations
-	m2, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
-	vRel := m2.View()
-	if !strings.Contains(vRel, "┌orders┐") || !strings.Contains(vRel, "┌customers┐") {
-		t.Fatalf("expected ER diagram in Relations tab, got:\n%s", vRel)
+	v := m.View()
+	if !strings.Contains(v, "customers") || !strings.Contains(v, "orders") {
+		t.Fatalf("expected multi-table Dashboard view, got:\n%s", v)
 	}
 
-	// Switch to [3] SQL and run a guarded SELECT
-	m3, _ := m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
-	m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
-	for _, r := range "SELECT COUNT(*) AS cnt FROM customers" {
-		m3, _ = m3.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	// Switch active table with 't'
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = next.(Model)
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
 	}
-	var cmd tea.Cmd
-	m3, cmd = m3.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("expected SQL execution command")
+	if m.selectedTableIdx != 1 {
+		t.Fatalf("expected selectedTableIdx=1 after 't', got %d", m.selectedTableIdx)
 	}
-	resMsg := cmd()
-	m3, _ = m3.Update(resMsg)
-	vSQL := m3.View()
-	if !strings.Contains(vSQL, "cnt") || !strings.Contains(vSQL, "200") {
-		t.Fatalf("expected SQL result count 200, got:\n%s", vSQL)
+
+	// Switch to [2] OpenUI
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	m = next.(Model)
+	if m.activeTab != tabOpenUI {
+		t.Fatalf("expected activeTab=tabOpenUI, got %v", m.activeTab)
 	}
 }
 
@@ -150,18 +147,17 @@ func TestTUIApplyPersistsAndFKJump(t *testing.T) {
 		t.Fatalf("expected Applied 1 change(s), got:\n%s", m1.View())
 	}
 
-	// Open Relations tab [2], press Enter on orders -> customer_id -> customers, then jump via FK
-	m2, _ := m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
-	next, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m2 = next.(Model)
+	// Switch to order_items (index 1 in alphabetical demo schema: customers, order_items, orders, products)
+	next, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m1 = next.(Model)
 	if cmd != nil {
-		next, _ = m2.Update(cmd())
-		m2 = next.(Model)
+		next, _ = m1.Update(cmd())
+		m1 = next.(Model)
 	}
-	// Move to customer_id column (index 1) and jump to customers [g]
-	m2, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRight})
-	next, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
-	m2 = next.(Model)
+	// Move to order_id column (index 1) and jump via FK [g]
+	m1, _ = m1.Update(tea.KeyMsg{Type: tea.KeyRight})
+	next, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	m2 := next.(Model)
 	if cmd != nil {
 		next, _ = m2.Update(cmd())
 		m2 = next.(Model)

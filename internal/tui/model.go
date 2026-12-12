@@ -27,8 +27,6 @@ type tabKind int
 
 const (
 	tabTable tabKind = iota
-	tabRelations
-	tabSQL
 	tabOpenUI
 )
 
@@ -101,8 +99,10 @@ type Model struct {
 	pendingPrompt    string
 	streaming        bool
 
-	// Right pane: [1] Table
+	// Right pane: [1] Dashboard
 	tableResult    *connectors.QueryResult
+	allTables      map[string]*connectors.QueryResult
+	dashScroll     int
 	cursorRow      int
 	cursorCol      int
 	page           int
@@ -191,8 +191,9 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		editInput:   editIn,
 		sqlInput:    sqlIn,
 		sqlHistIdx:  -1,
-		erEdges:     extractEREdges(schema),
-		openui:      openuitui.NewModel(80, 26),
+		erEdges:      extractEREdges(schema),
+		allTables:    make(map[string]*connectors.QueryResult),
+		openui:       openuitui.NewModel(80, 26),
 	}
 
 	m.openui.SetQueryExecutor(func(source, statement string) (map[string]any, error) {
@@ -223,11 +224,16 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 	})
 
 	if len(schema.Tables) > 0 {
-		res, qErr := fetchTablePage(ctx, conn, schema.Tables[0], 0, "", "", "")
-		if qErr != nil {
-			m.errMsg = qErr.Error()
-		} else {
-			m.tableResult = res
+		for i, t := range schema.Tables {
+			res, qErr := fetchTablePage(ctx, conn, t, 0, "", "", "")
+			if qErr == nil {
+				m.allTables[t.Name] = res
+				if i == 0 {
+					m.tableResult = res
+				}
+			} else if i == 0 {
+				m.errMsg = qErr.Error()
+			}
 		}
 	}
 
@@ -261,6 +267,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.errMsg = msg.err.Error()
 		} else {
 			m.tableResult = msg.res
+			if tm, ok := m.currentTable(); ok {
+				if m.allTables == nil {
+					m.allTables = make(map[string]*connectors.QueryResult)
+				}
+				m.allTables[tm.Name] = msg.res
+			}
 			m.errMsg = ""
 			m.cursorRow = 0
 			m.cursorCol = 0
@@ -494,33 +506,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.chatInput.Blur()
 		return m, nil
 	case "2":
-		m.activeTab = tabRelations
-		m.focus = focusRight
-		m.chatInput.Blur()
-		return m, nil
-	case "3":
-		m.activeTab = tabSQL
-		m.focus = focusRight
-		m.chatInput.Blur()
-		return m, nil
-	case "4":
 		m.activeTab = tabOpenUI
 		m.focus = focusRight
 		m.chatInput.Blur()
 		return m, nil
 	}
 
-	if m.focus == focusTree {
-		return m.handleTreeKey(k)
-	}
-
 	switch m.activeTab {
 	case tabTable:
 		return m.handleTableKey(k)
-	case tabRelations:
-		return m.handleRelationsKey(k)
-	case tabSQL:
-		return m.handleSQLTabKey(k)
 	case tabOpenUI:
 		var cmd tea.Cmd
 		m.openui, cmd = m.openui.Update(msg)
@@ -724,18 +718,32 @@ func (m Model) handleTableKey(k string) (Model, tea.Cmd) {
 		if m.schema != nil && len(m.schema.Tables) > 0 {
 			m.selectedTableIdx = (m.selectedTableIdx + 1) % len(m.schema.Tables)
 			m.page = 0
+			m.cursorRow = 0
+			m.cursorCol = 0
 			m.filterText = ""
 			m.sortCol = ""
 			m.sortDir = ""
+			if tm, ok := m.currentTable(); ok && m.allTables != nil {
+				if cached, exists := m.allTables[tm.Name]; exists {
+					m.tableResult = cached
+				}
+			}
 			return m, m.reloadCurrentTableCmd()
 		}
 	case "[", "T":
 		if m.schema != nil && len(m.schema.Tables) > 0 {
 			m.selectedTableIdx = (m.selectedTableIdx - 1 + len(m.schema.Tables)) % len(m.schema.Tables)
 			m.page = 0
+			m.cursorRow = 0
+			m.cursorCol = 0
 			m.filterText = ""
 			m.sortCol = ""
 			m.sortDir = ""
+			if tm, ok := m.currentTable(); ok && m.allTables != nil {
+				if cached, exists := m.allTables[tm.Name]; exists {
+					m.tableResult = cached
+				}
+			}
 			return m, m.reloadCurrentTableCmd()
 		}
 	case "s":
@@ -1182,20 +1190,31 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// Right pane click: check tab bar (row 1)
+		// Right pane click: check tab bar (row 1-2) or KPI cards (row 3-7)
 		m.chatInput.Blur()
 		m.focus = focusRight
 		if msg.Y <= 2 {
 			rx := msg.X - lw - 2
-			switch {
-			case rx < 16:
+			if rx < 18 {
 				m.activeTab = tabTable
-			case rx < 30:
-				m.activeTab = tabRelations
-			case rx < 40:
-				m.activeTab = tabSQL
-			default:
+			} else {
 				m.activeTab = tabOpenUI
+			}
+			return m, nil
+		}
+		if m.activeTab == tabTable && msg.Y >= 3 && msg.Y <= 7 && m.schema != nil && len(m.schema.Tables) > 0 {
+			maxCards := minInt(len(m.schema.Tables), 5)
+			rw := m.rightPaneWidth() - 4
+			cardW := maxInt((rw-(maxCards-1))/maxCards, 12)
+			rx := msg.X - lw - 2
+			idx := rx / cardW
+			if idx >= 0 && idx < maxCards {
+				m.selectedTableIdx = idx
+				m.page = 0
+				m.filterText = ""
+				m.sortCol = ""
+				m.sortDir = ""
+				return m, m.reloadCurrentTableCmd()
 			}
 		}
 		return m, nil

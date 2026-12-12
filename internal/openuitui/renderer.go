@@ -125,19 +125,27 @@ func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
 			return Node{Kind: KindNull}
 		}
 		cur := ctx.resolve(*n.Target, visited)
-		if cur.Kind == KindObject {
+		if cur.Kind == KindObject || (cur.Kind == KindArray && len(cur.Fields) > 0) {
 			if f, ok := cur.Fields[n.Name]; ok {
 				return ctx.resolve(f, visited)
 			}
 			return Node{Kind: KindNull}
 		}
 		if cur.Kind == KindArray {
+			// Check numeric field access like row.0 first
+			if idx, err := strconv.Atoi(n.Name); err == nil && idx >= 0 && idx < len(cur.Items) {
+				return ctx.resolve(cur.Items[idx], visited)
+			}
 			plucked := make([]Node, 0, len(cur.Items))
 			for _, item := range cur.Items {
 				item = ctx.resolve(item, visited)
-				if item.Kind == KindObject {
+				if item.Kind == KindObject || (item.Kind == KindArray && len(item.Fields) > 0) {
 					if f, ok := item.Fields[n.Name]; ok {
 						plucked = append(plucked, ctx.resolve(f, visited))
+					}
+				} else if item.Kind == KindArray {
+					if idx, err := strconv.Atoi(n.Name); err == nil && idx >= 0 && idx < len(item.Items) {
+						plucked = append(plucked, ctx.resolve(item.Items[idx], visited))
 					}
 				}
 			}
@@ -234,6 +242,23 @@ func (ctx *RenderContext) evalQueryCall(n Node, visited map[string]bool) Node {
 		return def
 	}
 	node := anyToNode(resMap)
+	// Attach column-name Fields to each row so both r[0] and r.col_name / q.rows.col_name work!
+	if colsNode, ok := node.Fields["columns"]; ok && colsNode.Kind == KindArray {
+		if rowsNode, ok := node.Fields["rows"]; ok && rowsNode.Kind == KindArray {
+			for ri := range rowsNode.Items {
+				if rowsNode.Items[ri].Kind == KindArray {
+					fields := make(map[string]Node, len(colsNode.Items))
+					for ci, col := range colsNode.Items {
+						if ci < len(rowsNode.Items[ri].Items) {
+							fields[col.Str] = rowsNode.Items[ri].Items[ci]
+						}
+					}
+					rowsNode.Items[ri].Fields = fields
+				}
+			}
+			node.Fields["rows"] = rowsNode
+		}
+	}
 	if ctx.QueryCache == nil {
 		ctx.QueryCache = make(map[string]Node)
 	}
