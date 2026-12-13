@@ -3,11 +3,12 @@ package openuitui
 import "github.com/charmbracelet/lipgloss"
 
 // ThemeNames lists the supported TUI/OpenUI themes in cycle order.
-var ThemeNames = []string{"ember", "dark", "light", "high-contrast"}
+var ThemeNames = []string{"ember", "dark", "light", "high-contrast", "tokyo-night"}
 
 // ThemePalette defines all colors for a theme.
 type ThemePalette struct {
 	Name           string
+	Bg             lipgloss.TerminalColor // nil = inherit terminal background
 	Accent         lipgloss.TerminalColor
 	Text           lipgloss.TerminalColor
 	Muted          lipgloss.TerminalColor
@@ -27,6 +28,7 @@ var EmberAccent lipgloss.TerminalColor = lipgloss.Color("#FF5A1F")
 
 // Active palette colors.
 var (
+	ColorBg      lipgloss.TerminalColor
 	ColorText    lipgloss.TerminalColor = lipgloss.AdaptiveColor{Light: "#18181B", Dark: "#E4E4E7"}
 	ColorMuted   lipgloss.TerminalColor = lipgloss.AdaptiveColor{Light: "#71717A", Dark: "#8E8E98"}
 	ColorBorder  lipgloss.TerminalColor = lipgloss.AdaptiveColor{Light: "#D4D4D8", Dark: "#3F3F46"}
@@ -68,11 +70,12 @@ func PaletteFor(name string) ThemePalette {
 	case "light":
 		return ThemePalette{
 			Name:           "light",
+			Bg:             lipgloss.Color("#F8FAFC"),
 			Accent:         lipgloss.Color("#EA580C"),
 			Text:           lipgloss.Color("#18181B"),
 			Muted:          lipgloss.Color("#52525B"),
-			Border:         lipgloss.Color("#D4D4D8"),
-			Surface:        lipgloss.Color("#F4F4F5"),
+			Border:         lipgloss.Color("#CBD5E1"),
+			Surface:        lipgloss.Color("#FFFFFF"),
 			Success:        lipgloss.Color("#16A34A"),
 			Warn:           lipgloss.Color("#D97706"),
 			Error:          lipgloss.Color("#DC2626"),
@@ -93,6 +96,21 @@ func PaletteFor(name string) ThemePalette {
 			Info:           lipgloss.Color("#00E5FF"),
 			CellSelectedFg: lipgloss.Color("#000000"),
 		}
+	case "tokyo-night":
+		return ThemePalette{
+			Name:           "tokyo-night",
+			Bg:             lipgloss.Color("#1A1B26"),
+			Accent:         lipgloss.Color("#7AA2F7"),
+			Text:           lipgloss.Color("#C0CAF5"),
+			Muted:          lipgloss.Color("#565F89"),
+			Border:         lipgloss.Color("#3B4261"),
+			Surface:        lipgloss.Color("#24283B"),
+			Success:        lipgloss.Color("#9ECE6A"),
+			Warn:           lipgloss.Color("#E0AF68"),
+			Error:          lipgloss.Color("#F7768E"),
+			Info:           lipgloss.Color("#7DCFFF"),
+			CellSelectedFg: lipgloss.Color("#1A1B26"),
+		}
 	default: // "ember"
 		return ThemePalette{
 			Name:           "ember",
@@ -110,10 +128,18 @@ func PaletteFor(name string) ThemePalette {
 	}
 }
 
+func withOptBg(st lipgloss.Style, bg lipgloss.TerminalColor) lipgloss.Style {
+	if bg != nil {
+		return st.Background(bg)
+	}
+	return st
+}
+
 // ApplyTheme switches the active OpenUI TUI palette and rebuilds shared styles.
 func ApplyTheme(name string) ThemePalette {
 	p := PaletteFor(name)
 	currentThemeName = p.Name
+	ColorBg = p.Bg
 	EmberAccent = p.Accent
 	ColorText = p.Text
 	ColorMuted = p.Muted
@@ -124,14 +150,14 @@ func ApplyTheme(name string) ThemePalette {
 	ColorError = p.Error
 	ColorInfo = p.Info
 
-	styleTitle = lipgloss.NewStyle().Bold(true).Foreground(ColorText)
-	styleSubtitle = lipgloss.NewStyle().Foreground(ColorMuted)
-	styleAccent = lipgloss.NewStyle().Bold(true).Foreground(EmberAccent)
-	styleMuted = lipgloss.NewStyle().Foreground(ColorMuted)
-	styleCard = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(ColorBorder).Padding(0, 1)
-	styleHighlight = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(EmberAccent).Padding(0, 1)
-	styleBadge = lipgloss.NewStyle().Foreground(EmberAccent).Bold(true)
-	styleHeaderCell = lipgloss.NewStyle().Bold(true).Foreground(ColorText)
+	styleTitle = withOptBg(lipgloss.NewStyle().Bold(true).Foreground(ColorText), p.Bg)
+	styleSubtitle = withOptBg(lipgloss.NewStyle().Foreground(ColorMuted), p.Bg)
+	styleAccent = withOptBg(lipgloss.NewStyle().Bold(true).Foreground(EmberAccent), p.Bg)
+	styleMuted = withOptBg(lipgloss.NewStyle().Foreground(ColorMuted), p.Bg)
+	styleCard = withOptBg(lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(ColorBorder).Padding(0, 1), p.Bg)
+	styleHighlight = withOptBg(lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(EmberAccent).Padding(0, 1), p.Bg)
+	styleBadge = withOptBg(lipgloss.NewStyle().Foreground(EmberAccent).Bold(true), p.Bg)
+	styleHeaderCell = withOptBg(lipgloss.NewStyle().Bold(true).Foreground(ColorText), p.Bg)
 	return p
 }
 

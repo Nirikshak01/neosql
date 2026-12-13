@@ -8,6 +8,7 @@ import (
 var ThemeNames = openuitui.ThemeNames
 
 var (
+	bgColor     lipgloss.TerminalColor
 	accentColor lipgloss.TerminalColor
 	textColor   lipgloss.TerminalColor
 	mutedColor  lipgloss.TerminalColor
@@ -33,9 +34,17 @@ func init() {
 	ApplyTheme("ember")
 }
 
-// ApplyTheme applies the named theme ("ember", "dark", "light", "high-contrast") across TUI and OpenUI styles.
+func withBg(st lipgloss.Style) lipgloss.Style {
+	if bgColor != nil {
+		return st.Background(bgColor)
+	}
+	return st
+}
+
+// ApplyTheme applies the named theme ("ember", "dark", "light", "high-contrast", "tokyo-night") across TUI and OpenUI styles.
 func ApplyTheme(name string) {
 	p := openuitui.ApplyTheme(name)
+	bgColor = p.Bg
 	accentColor = p.Accent
 	textColor = p.Text
 	mutedColor = p.Muted
@@ -44,18 +53,18 @@ func ApplyTheme(name string) {
 	okColor = p.Success
 	warnColor = p.Warn
 
-	styleAccent = lipgloss.NewStyle().Bold(true).Foreground(accentColor)
-	styleText = lipgloss.NewStyle().Foreground(textColor)
-	styleBold = lipgloss.NewStyle().Bold(true).Foreground(textColor)
-	styleMuted = lipgloss.NewStyle().Foreground(mutedColor)
-	styleErr = lipgloss.NewStyle().Foreground(errColor)
-	styleOk = lipgloss.NewStyle().Foreground(okColor)
-	styleWarn = lipgloss.NewStyle().Foreground(warnColor)
-	styleTabActive = lipgloss.NewStyle().Bold(true).Foreground(accentColor).Underline(true)
-	styleTabIdle = lipgloss.NewStyle().Foreground(mutedColor)
+	styleAccent = withBg(lipgloss.NewStyle().Bold(true).Foreground(accentColor))
+	styleText = withBg(lipgloss.NewStyle().Foreground(textColor))
+	styleBold = withBg(lipgloss.NewStyle().Bold(true).Foreground(textColor))
+	styleMuted = withBg(lipgloss.NewStyle().Foreground(mutedColor))
+	styleErr = withBg(lipgloss.NewStyle().Foreground(errColor))
+	styleOk = withBg(lipgloss.NewStyle().Foreground(okColor))
+	styleWarn = withBg(lipgloss.NewStyle().Foreground(warnColor))
+	styleTabActive = withBg(lipgloss.NewStyle().Bold(true).Foreground(accentColor).Underline(true))
+	styleTabIdle = withBg(lipgloss.NewStyle().Foreground(mutedColor))
 
 	styleCellSelected = lipgloss.NewStyle().Bold(true).Foreground(p.CellSelectedFg).Background(accentColor)
-	styleRowSelected = lipgloss.NewStyle().Bold(true).Foreground(accentColor)
+	styleRowSelected = withBg(lipgloss.NewStyle().Bold(true).Foreground(accentColor))
 }
 
 // CurrentThemeName returns the active theme name.
@@ -68,9 +77,10 @@ func paneStyle(active bool, w, h int) lipgloss.Style {
 	if active {
 		bc = accentColor
 	}
-	return lipgloss.NewStyle().
+	return withBg(lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(bc).
+		Foreground(textColor).
 		Width(maxInt(w-2, 10)).
-		Height(maxInt(h-2, 5))
+		Height(maxInt(h-2, 5)))
 }

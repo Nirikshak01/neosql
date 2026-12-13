@@ -673,11 +673,12 @@ func (m Model) renderSettingsModal() string {
 		lines = append(lines, styleMuted.Render(truncate("Precedence: [flag] > [env] > [saved] > [default]", innerW)))
 	}
 
-	return lipgloss.NewStyle().
+	return withBg(lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(accentColor).
+		Foreground(textColor).
 		Padding(0, 1).
 		Width(maxInt(m.width-2, 20)).
-		Height(maxInt(m.height-2, 8)).
+		Height(maxInt(m.height-2, 8))).
 		Render(strings.Join(lines, "\n"))
 }

@@ -36,7 +36,11 @@ func (m Model) View() string {
 	}
 
 	footer := m.renderBottomBar()
-	return lipgloss.JoinVertical(lipgloss.Left, mainArea, footer)
+	out := lipgloss.JoinVertical(lipgloss.Left, mainArea, footer)
+	if bgColor != nil {
+		return lipgloss.NewStyle().Background(bgColor).Foreground(textColor).Width(m.width).Height(m.height).Render(out)
+	}
+	return out
 }
 
 func (m Model) renderLeftPane(w, h int) string {
@@ -564,16 +568,22 @@ func (m Model) renderHelpModal() string {
 func (m Model) renderBottomBar() string {
 	keys := "[1-2] Tabs  [Tab] Pane  [c] AI  [e] Edit  [Ctrl+P/Alt+Space] Settings  [?] Help  [q] Quit"
 	avail := m.width - len([]rune(keys)) - 5
+	var bar string
 	if avail <= 6 {
-		return styleMuted.Render(truncate(keys, m.width))
+		bar = styleMuted.Render(truncate(keys, m.width))
+	} else {
+		msg := ""
+		if m.errMsg != "" {
+			msg = "  │  " + styleErr.Render(truncate(m.errMsg, avail))
+		} else if m.statusMsg != "" {
+			msg = "  │  " + styleOk.Render(truncate(m.statusMsg, avail))
+		}
+		bar = styleMuted.Render(keys) + msg
 	}
-	msg := ""
-	if m.errMsg != "" {
-		msg = "  │  " + styleErr.Render(truncate(m.errMsg, avail))
-	} else if m.statusMsg != "" {
-		msg = "  │  " + styleOk.Render(truncate(m.statusMsg, avail))
+	if bgColor != nil {
+		return withBg(lipgloss.NewStyle().Width(m.width)).Render(bar)
 	}
-	return styleMuted.Render(keys) + msg
+	return bar
 }
 
 func wrapText(s string, width int) []string {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Nirikshak01/neosql-ui/internal/openuitui"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -161,5 +162,26 @@ func TestSettings_SmallTerminalRender(t *testing.T) {
 	v := m.View()
 	if v == "" || !strings.Contains(v, "Settings") {
 		t.Fatalf("expected settings modal to render on small terminal, got:\n%s", v)
+	}
+}
+
+func TestSettings_LightAndTokyoNightThemes(t *testing.T) {
+	lightPal := openuitui.PaletteFor("light")
+	if lightPal.Bg == nil {
+		t.Fatal("expected light theme to set an explicit light Bg color so dark text is readable on dark terminals")
+	}
+
+	foundTokyo := false
+	for _, name := range ThemeNames {
+		if name == "tokyo-night" {
+			foundTokyo = true
+		}
+	}
+	if !foundTokyo {
+		t.Fatalf("expected tokyo-night in ThemeNames, got %v", ThemeNames)
+	}
+	tokyoPal := openuitui.PaletteFor("tokyo-night")
+	if tokyoPal.Name != "tokyo-night" || tokyoPal.Bg == nil {
+		t.Fatalf("expected valid tokyo-night palette with Bg, got %+v", tokyoPal)
 	}
 }
