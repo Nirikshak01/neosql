@@ -63,6 +63,11 @@ func (m Model) renderLeftPane(w, h int) string {
 			modeLabel = "offline demo"
 		}
 		chatLines = append(chatLines, styleBold.Render("AI · "+truncate(modeLabel, innerW-5)))
+		sampleState := "samples: off"
+		if m.ag.Runner != nil && !m.ag.Runner.NoSamples {
+			sampleState = "samples: on"
+		}
+		chatLines = append(chatLines, styleMuted.Render(truncate("LLM sees schema + query results ("+sampleState+")", innerW)))
 		histAvail := maxInt(h-9, 1)
 		start := m.visibleChatHistoryStart(histAvail)
 		end := minInt(start+histAvail, len(m.chatHistory))

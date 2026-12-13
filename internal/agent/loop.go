@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Nirikshak01/neosql-ui/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/secrets"
 )
 
 const MaxToolSteps = 8
@@ -181,8 +182,9 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 	for step := 0; step < MaxToolSteps; step++ {
 		content, toolCalls, err := a.streamCompletion(ctx, apiKey, messages, tools, emit)
 		if err != nil {
-			emit(StreamEvent{Type: "error", Content: err.Error()})
-			return "", err
+			safeErr := fmt.Errorf("%s", secrets.RedactSecrets(err.Error()))
+			emit(StreamEvent{Type: "error", Content: safeErr.Error()})
+			return "", safeErr
 		}
 
 		if len(toolCalls) == 0 {
@@ -200,7 +202,7 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 			emit(StreamEvent{Type: "tool_start", Tool: tc.Function.Name, Detail: tc.Function.Arguments})
 			res, err := a.Runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
 			if err != nil {
-				res = fmt.Sprintf(`{"error": %q}`, err.Error())
+				res = fmt.Sprintf(`{"error": %q}`, secrets.RedactSecrets(err.Error()))
 			}
 			emit(StreamEvent{Type: "tool_done", Tool: tc.Function.Name})
 			messages = append(messages, Message{

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Nirikshak01/neosql-ui/internal/connectors"
+	"github.com/Nirikshak01/neosql-ui/internal/secrets"
 )
 
 // ToolDef matches the OpenAI Chat Completions function tool schema.
@@ -147,7 +148,7 @@ func (tr *ToolRunner) Execute(ctx context.Context, name string, argsJSON string)
 		}
 		res, err := conn.Query(ctx, args.Statement)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%s", secrets.RedactSecrets(err.Error()))
 		}
 		b, _ := json.Marshal(res)
 		return string(b), nil
@@ -169,7 +170,7 @@ func (tr *ToolRunner) Execute(ctx context.Context, name string, argsJSON string)
 		}
 		prev, err := conn.Preview(ctx, args.Change)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%s", secrets.RedactSecrets(err.Error()))
 		}
 		prop := tr.Proposals.Put(args.Source, prev)
 		out := map[string]any{

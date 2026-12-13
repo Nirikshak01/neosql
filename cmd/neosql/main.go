@@ -16,25 +16,21 @@ import (
 	"github.com/Nirikshak01/neosql-ui/internal/agent"
 	"github.com/Nirikshak01/neosql-ui/internal/connectors"
 	"github.com/Nirikshak01/neosql-ui/internal/mcp"
+	"github.com/Nirikshak01/neosql-ui/internal/secrets"
 	"github.com/Nirikshak01/neosql-ui/internal/tui"
 	"github.com/spf13/cobra"
 )
 
 var version = "0.1.0"
 
-type SavedSource struct {
-	Name     string `json:"name"`
-	DSN      string `json:"dsn"`
-	ReadOnly bool   `json:"read_only"`
-}
-
 var (
-	flagBaseURL   string
-	flagModel     string
-	flagAPIKeyEnv string
-	flagNoSamples bool
-	flagReadOnly  bool
-	flagOffline   bool
+	flagBaseURL        string
+	flagModel          string
+	flagAPIKeyEnv      string
+	flagIncludeSamples bool
+	flagInsecureTLS    bool
+	flagReadOnly       bool
+	flagOffline        bool
 )
 
 func main() {
@@ -50,7 +46,8 @@ func main() {
 	rootCmd.PersistentFlags().StringVar(&flagBaseURL, "base-url", envOrDefault("NEOSQL_BASE_URL", envOrDefault("EMBER_BASE_URL", "")), "OpenAI-compatible API base URL")
 	rootCmd.PersistentFlags().StringVar(&flagModel, "model", envOrDefault("NEOSQL_MODEL", envOrDefault("EMBER_MODEL", "")), "Model ID")
 	rootCmd.PersistentFlags().StringVar(&flagAPIKeyEnv, "api-key-env", "OPENAI_API_KEY", "Environment variable holding the LLM API key")
-	rootCmd.PersistentFlags().BoolVar(&flagNoSamples, "no-samples", false, "Do not send sample rows to the LLM")
+	rootCmd.PersistentFlags().BoolVar(&flagIncludeSamples, "include-samples", false, "Opt in to sending sample rows to the LLM (default off)")
+	rootCmd.PersistentFlags().BoolVar(&flagInsecureTLS, "insecure-tls", false, "Disable TLS certificate verification on remote DBs (unsafe)")
 	rootCmd.PersistentFlags().BoolVar(&flagReadOnly, "read-only", false, "Disable all write/apply operations globally")
 
 	demoCmd := &cobra.Command{
@@ -122,7 +119,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if len(args) == 1 {
 		dsn := args[0]
 		name := deriveSourceName(dsn)
-		conn, err := connectors.Open(ctx, name, dsn, flagReadOnly)
+		conn, err := connectors.OpenWithTLS(ctx, name, dsn, flagReadOnly, flagInsecureTLS)
 		if err != nil {
 			return err
 		}
@@ -208,7 +205,7 @@ func runDemo(cmd *cobra.Command, args []string) error {
 
 func launchTUI(ctx context.Context, reg *connectors.Registry, sourceName string) error {
 	proposals := connectors.NewProposalStore()
-	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: flagNoSamples}
+	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: !flagIncludeSamples}
 	ag := agent.NewAgent(runner, agent.LLMConfig{
 		BaseURL:   flagBaseURL,
 		Model:     flagModel,
@@ -225,29 +222,44 @@ func launchTUI(ctx context.Context, reg *connectors.Registry, sourceName string)
 	return err
 }
 
+func promptPassphrase() (string, error) {
+	fmt.Print("OS keyring unavailable. Enter passphrase for AES-256-GCM encryption: ")
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
 func runConnect(ctx context.Context, dsnOrFile, name string, readOnly bool) error {
 	if name == "" {
 		name = deriveSourceName(dsnOrFile)
 	}
 
-	conn, err := connectors.Open(ctx, name, dsnOrFile, readOnly)
+	conn, err := connectors.OpenWithTLS(ctx, name, dsnOrFile, readOnly, flagInsecureTLS)
 	if err != nil {
 		return err
 	}
 	_ = conn.Close()
 
+	saved, err := secrets.StoreSourceDSN(name, dsnOrFile, readOnly, promptPassphrase)
+	if err != nil {
+		return err
+	}
+
 	sources, _ := loadSavedSources()
-	var updated []SavedSource
+	var updated []secrets.SavedSource
 	for _, s := range sources {
 		if s.Name != name {
 			updated = append(updated, s)
 		}
 	}
-	updated = append(updated, SavedSource{Name: name, DSN: dsnOrFile, ReadOnly: readOnly})
+	updated = append(updated, saved)
 	if err := saveSources(updated); err != nil {
 		return err
 	}
-	fmt.Printf("Connected source %q (%s)\n", name, dsnOrFile)
+	fmt.Printf("Connected source %q (%s) [storage: %s]\n", name, saved.DSNRedacted, saved.Storage)
 	return nil
 }
 
@@ -255,9 +267,14 @@ func openConfiguredRegistry(ctx context.Context) (*connectors.Registry, error) {
 	reg := connectors.NewRegistry()
 	sources, _ := loadSavedSources()
 	for _, s := range sources {
-		c, err := connectors.Open(ctx, s.Name, s.DSN, s.ReadOnly || flagReadOnly)
+		dsn, err := secrets.ResolveSourceDSN(s, promptPassphrase)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not open source %q: %v\n", s.Name, err)
+			fmt.Fprintf(os.Stderr, "warning: could not unlock source %q: %v\n", s.Name, err)
+			continue
+		}
+		c, err := connectors.OpenWithTLS(ctx, s.Name, dsn, s.ReadOnly || flagReadOnly, flagInsecureTLS)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not open source %q: %s\n", s.Name, secrets.RedactSecrets(err.Error()))
 			continue
 		}
 		reg.Add(c)
@@ -301,7 +318,7 @@ func runAsk(ctx context.Context, question, source, format string) error {
 		}
 	}
 
-	runner := &agent.ToolRunner{Registry: reg, Proposals: connectors.NewProposalStore(), NoSamples: flagNoSamples}
+	runner := &agent.ToolRunner{Registry: reg, Proposals: connectors.NewProposalStore(), NoSamples: !flagIncludeSamples}
 	ag := agent.NewAgent(runner, agent.LLMConfig{
 		BaseURL:   flagBaseURL,
 		Model:     flagModel,
@@ -368,7 +385,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		Runner: &agent.ToolRunner{
 			Registry:  reg,
 			Proposals: connectors.NewProposalStore(),
-			NoSamples: flagNoSamples,
+			NoSamples: !flagIncludeSamples,
 		},
 	}
 	return srv.Serve(ctx, os.Stdin, os.Stdout)
@@ -382,28 +399,18 @@ func sourcesFilePath() (string, error) {
 	return filepath.Join(dir, "sources.json"), nil
 }
 
-func loadSavedSources() ([]SavedSource, error) {
+func loadSavedSources() ([]secrets.SavedSource, error) {
 	p, err := sourcesFilePath()
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
-	}
-	var out []SavedSource
-	err = json.Unmarshal(b, &out)
-	return out, err
+	return secrets.ReadSavedSources(p)
 }
 
-func saveSources(list []SavedSource) error {
+func saveSources(list []secrets.SavedSource) error {
 	p, err := sourcesFilePath()
 	if err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(p, b, 0o600)
+	return secrets.WriteSavedSources(p, list)
 }
