@@ -283,3 +283,40 @@ func TestTUI_LoadingEmptyErrorStatesAndScroll(t *testing.T) {
 		t.Fatalf("expected OpenUI loading state, got:\n%s", m.View())
 	}
 }
+
+func TestTUIChat_ExpandQuerySQLAndError(t *testing.T) {
+	m := setupDemoModel(t)
+	m.focus = focusChat
+	m.chatInput.Focus()
+
+	// Simulate tool_start (query with SQL) and tool_done (with error)
+	next, _ := m.Update(agentEventMsg{
+		ev: agent.StreamEvent{
+			Type:   "tool_start",
+			Tool:   "query",
+			Detail: `{"source":"demo","statement":"SELECT * FROM bad_table"}`,
+		},
+	})
+	m = next.(Model)
+	next, _ = m.Update(agentEventMsg{
+		ev: agent.StreamEvent{
+			Type:   "tool_done",
+			Tool:   "query",
+			Detail: "no such table: bad_table",
+			Error:  true,
+		},
+	})
+	m = next.(Model)
+
+	// Collapsed by default: SQL and full error should not be expanded yet
+	// Toggle expand with Ctrl+O
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m = next.(Model)
+	v := m.View()
+	if !strings.Contains(v, "SELECT * FROM bad_table") {
+		t.Fatalf("expected expanded SQL in chat pane, got:\n%s", v)
+	}
+	if !strings.Contains(v, "bad_table") || !strings.Contains(v, "no such table") {
+		t.Fatalf("expected expanded tool error in chat pane, got:\n%s", v)
+	}
+}

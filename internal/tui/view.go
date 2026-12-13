@@ -13,6 +13,9 @@ func (m Model) View() string {
 		return "Terminal too small"
 	}
 
+	if m.showSettings {
+		return m.renderSettingsModal()
+	}
 	if m.showHelp {
 		return m.renderHelpModal()
 	}
@@ -69,24 +72,60 @@ func (m Model) renderLeftPane(w, h int) string {
 		}
 		chatLines = append(chatLines, styleMuted.Render(truncate("LLM sees schema + query results ("+sampleState+")", innerW)))
 		histAvail := maxInt(h-9, 1)
-		start := m.visibleChatHistoryStart(histAvail)
-		end := minInt(start+histAvail, len(m.chatHistory))
-		for _, entry := range m.chatHistory[start:end] {
+		var renderedHist []string
+		for _, entry := range m.chatHistory {
 			switch entry.Role {
 			case "user":
 				prefix := "> "
 				if entry.TurnIdx >= 0 && entry.TurnIdx == m.selectedTurn && len(m.chatTurns) > 1 {
 					prefix = "▶ "
 				}
-				chatLines = append(chatLines, styleAccent.Render(prefix+truncate(entry.Text, innerW-2)))
+				renderedHist = append(renderedHist, styleAccent.Render(prefix+truncate(entry.Text, innerW-2)))
 			case "tool":
-				chatLines = append(chatLines, styleMuted.Render("  "+truncate(entry.Text, innerW-2)))
+				label := "  " + entry.Text
+				if entry.SQL != "" || entry.ErrText != "" {
+					if entry.Expanded {
+						label += " [-]"
+					} else {
+						label += " [+]"
+					}
+				}
+				if entry.ErrText != "" {
+					renderedHist = append(renderedHist, styleErr.Render(truncate(label, innerW)))
+				} else {
+					renderedHist = append(renderedHist, styleMuted.Render(truncate(label, innerW)))
+				}
+				if entry.Expanded {
+					if entry.SQL != "" {
+						for _, wl := range wrapText("SQL: "+entry.SQL, maxInt(innerW-4, 10)) {
+							renderedHist = append(renderedHist, styleMuted.Render("    "+wl))
+						}
+					}
+					if entry.ErrText != "" {
+						for _, wl := range wrapText("Err: "+entry.ErrText, maxInt(innerW-4, 10)) {
+							renderedHist = append(renderedHist, styleErr.Render("    "+wl))
+						}
+					}
+				}
 			case "error":
-				chatLines = append(chatLines, styleErr.Render("! "+truncate(entry.Text, innerW-2)))
+				renderedHist = append(renderedHist, styleErr.Render("! "+truncate(entry.Text, innerW-2)))
 			default:
-				chatLines = append(chatLines, styleOk.Render("✓ "+truncate(entry.Text, innerW-2)))
+				renderedHist = append(renderedHist, styleOk.Render("✓ "+truncate(entry.Text, innerW-2)))
 			}
 		}
+		start := 0
+		if len(renderedHist) > histAvail {
+			maxStart := len(renderedHist) - histAvail
+			start = maxStart - m.chatScroll
+			if start < 0 {
+				start = 0
+			}
+			if start > maxStart {
+				start = maxStart
+			}
+		}
+		end := minInt(start+histAvail, len(renderedHist))
+		chatLines = append(chatLines, renderedHist[start:end]...)
 		if m.streaming {
 			chatLines = append(chatLines, styleMuted.Render("▌ streaming…"))
 		}
@@ -96,7 +135,7 @@ func (m Model) renderLeftPane(w, h int) string {
 		}
 		chatLines = append(chatLines, styleMuted.Render(strings.Repeat("─", innerW)))
 		chatLines = append(chatLines, m.chatInput.View())
-		chatLines = append(chatLines, styleMuted.Render(truncate("[Enter] Send  [Shift+Enter] Newline  [PgUp/Dn] Recall", innerW)))
+		chatLines = append(chatLines, styleMuted.Render(truncate("[Enter] Send  [Ctrl+O] SQL  [PgUp/Dn] Recall", innerW)))
 	}
 
 	return paneStyle(m.focus == focusChat, w, h).MaxHeight(h).Render(strings.Join(chatLines, "\n"))
@@ -496,6 +535,8 @@ func (m Model) renderHelpModal() string {
 		"  [Tab]        Switch focus (AI Chat <-> Right Pane)",
 		"  [c]          Focus AI Chat prompt (Enter send, Shift+Enter newline)",
 		"  [b]          Collapse/expand left AI Chat pane",
+		"  [Ctrl+O]     Expand/collapse SQL & errors in AI Chat",
+		"  [Ctrl+P / Alt+Space] Open Settings popup",
 		"  [?]          Toggle help",
 		"  [q] / Ctrl+C Quit",
 		"",
@@ -521,7 +562,7 @@ func (m Model) renderHelpModal() string {
 }
 
 func (m Model) renderBottomBar() string {
-	keys := "[1-2] Tabs  [Tab] Pane  [t] Table  [c] AI  [e] Edit  [/] Filter  [?] Help  [q] Quit"
+	keys := "[1-2] Tabs  [Tab] Pane  [c] AI  [e] Edit  [Ctrl+P/Alt+Space] Settings  [?] Help  [q] Quit"
 	avail := m.width - len([]rune(keys)) - 5
 	if avail <= 6 {
 		return styleMuted.Render(truncate(keys, m.width))
@@ -533,6 +574,23 @@ func (m Model) renderBottomBar() string {
 		msg = "  │  " + styleOk.Render(truncate(m.statusMsg, avail))
 	}
 	return styleMuted.Render(keys) + msg
+}
+
+func wrapText(s string, width int) []string {
+	if width <= 1 {
+		return []string{s}
+	}
+	runes := []rune(s)
+	var lines []string
+	for len(runes) > 0 {
+		n := width
+		if n > len(runes) {
+			n = len(runes)
+		}
+		lines = append(lines, string(runes[:n]))
+		runes = runes[n:]
+	}
+	return lines
 }
 
 func truncate(s string, max int) string {

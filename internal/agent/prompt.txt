@@ -388,6 +388,8 @@ details = QueryDetails("demo", "SELECT p.category, SUM(oi.quantity * oi.unit_pri
 
 ## Important Rules
 - Choose components that best represent the content (tables for comparisons, charts for trends, forms for input, etc.)
+- Never repeat the exact same query or call describe again for schema already provided in the system prompt.
+- If a date-range or period query (e.g. "this month", "today") returns 0 rows, do NOT retry the same query. Clearly state in a Callout that no data exists for the requested period, then query and display the latest available month/date instead.
 
 ## Final Verification
 Before finishing, walk your output and verify:

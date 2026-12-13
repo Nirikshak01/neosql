@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -41,9 +42,12 @@ const (
 )
 
 type chatEntry struct {
-	Role    string // "user", "tool", "assistant", "error"
-	Text    string
-	TurnIdx int // >= 0 for "user" entries linked to chatTurns
+	Role     string // "user", "tool", "assistant", "error"
+	Text     string
+	SQL      string
+	ErrText  string
+	Expanded bool
+	TurnIdx  int // >= 0 for "user" entries linked to chatTurns
 }
 
 type chatTurn struct {
@@ -87,6 +91,15 @@ type Model struct {
 	mode          inputMode
 	showHelp      bool
 	showDiff      bool
+	showSettings  bool
+
+	settings           Settings
+	settingsPath       string
+	settingsState      settingsModalState
+	flagReadOnly       bool
+	flagBaseURL        string
+	flagModel          string
+	flagIncludeSamples bool
 
 	// Left pane: table tree & AI chat
 	selectedTableIdx int
@@ -195,6 +208,8 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		erEdges:      extractEREdges(schema),
 		allTables:    make(map[string]*connectors.QueryResult),
 		openui:       openuitui.NewModel(80, 26),
+		flagReadOnly: readOnly,
+		settings:     DefaultSettings(),
 	}
 
 	m.openui.SetQueryExecutor(func(source, statement string) (map[string]any, error) {
@@ -261,6 +276,21 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 	return m, nil
 }
 
+// ApplyRuntimeSettings applies CLI overrides and saved settings to the TUI model.
+func (m *Model) ApplyRuntimeSettings(ov RuntimeOverrides, s Settings, settingsPath string) {
+	m.flagReadOnly = ov.FlagReadOnly
+	m.flagBaseURL = ov.FlagBaseURL
+	m.flagModel = ov.FlagModel
+	m.flagIncludeSamples = ov.FlagIncludeSamples
+	m.settings = s
+	m.settingsPath = settingsPath
+	m.readOnly = ov.FlagReadOnly || s.ReadOnly || (m.conn != nil && m.conn.ReadOnly())
+	if s.Theme != "" {
+		ApplyTheme(s.Theme)
+		m.openui.Rerender()
+	}
+}
+
 func (m Model) Init() tea.Cmd {
 	return nil
 }
@@ -315,6 +345,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentEventMsg:
 		return m.handleAgentEvent(msg)
 
+	case testConnResultMsg:
+		m.settingsState.testingConn = false
+		if msg.err != nil {
+			m.settingsState.testErr = msg.err.Error()
+			m.settingsState.testStatus = ""
+		} else {
+			m.settingsState.testStatus = msg.status
+			m.settingsState.testErr = ""
+		}
+		return m, nil
+
 	case openuitui.InteractionMsg:
 		return m.handleOpenUIInteraction(msg)
 
@@ -337,7 +378,22 @@ func (m Model) handleAgentEvent(msg agentEventMsg) (Model, tea.Cmd) {
 	}
 	switch msg.ev.Type {
 	case "tool_start":
-		m.chatHistory = append(m.chatHistory, chatEntry{Role: "tool", Text: "● " + msg.ev.Tool})
+		sqlText := extractSQLFromToolDetail(msg.ev.Tool, msg.ev.Detail)
+		m.chatHistory = append(m.chatHistory, chatEntry{
+			Role: "tool",
+			Text: "● " + msg.ev.Tool,
+			SQL:  sqlText,
+		})
+	case "tool_done":
+		if msg.ev.Error {
+			for i := len(m.chatHistory) - 1; i >= 0; i-- {
+				if m.chatHistory[i].Role == "tool" && m.chatHistory[i].ErrText == "" {
+					m.chatHistory[i].ErrText = msg.ev.Detail
+					m.chatHistory[i].Text = "✗ " + msg.ev.Tool + " (error)"
+					break
+				}
+			}
+		}
 	case "token":
 		m.openui.AppendChunk(msg.ev.Content)
 	case "done":
@@ -445,10 +501,21 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 
 	// Active modal inputs capture keys first
+	if m.showSettings {
+		return m.handleSettingsKey(msg)
+	}
 	if m.showHelp {
 		if k == "?" || k == "esc" || k == "q" {
 			m.showHelp = false
 		}
+		return m, nil
+	}
+
+	if k == "ctrl+p" || k == "alt+ " || (msg.Alt && (msg.Type == tea.KeySpace || string(msg.Runes) == " ")) {
+		if m.showDiff {
+			m.showDiff = false
+		}
+		m.openSettingsModal()
 		return m, nil
 	}
 
@@ -501,6 +568,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "shift+enter", "alt+enter", "ctrl+j":
 			m.chatInput.InsertString("\n")
 			return m, nil
+		case "ctrl+o":
+			m.toggleChatToolsExpanded()
+			return m, nil
 		case "enter":
 			q := strings.TrimSpace(m.chatInput.Value())
 			if q == "" || m.streaming {
@@ -521,6 +591,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?":
 		m.showHelp = true
+		return m, nil
+	case "ctrl+o":
+		m.toggleChatToolsExpanded()
 		return m, nil
 	case "b":
 		m.leftCollapsed = !m.leftCollapsed
@@ -1248,9 +1321,11 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 			histLines := m.visibleChatHistoryStart(maxInt(bodyH-9, 1))
 			clickedIdx := histLines + relY
 			if clickedIdx >= 0 && clickedIdx < len(m.chatHistory) {
-				entry := m.chatHistory[clickedIdx]
+				entry := &m.chatHistory[clickedIdx]
 				if entry.Role == "user" && entry.TurnIdx >= 0 && entry.TurnIdx < len(m.chatTurns) {
 					m.recallTurn(entry.TurnIdx)
+				} else if entry.Role == "tool" && (entry.SQL != "" || entry.ErrText != "") {
+					entry.Expanded = !entry.Expanded
 				}
 			}
 			return m, nil
@@ -1339,6 +1414,34 @@ func rowsMatchBefore(a, b []map[string]any) bool {
 		}
 	}
 	return true
+}
+
+func extractSQLFromToolDetail(tool, detail string) string {
+	if tool != "query" || detail == "" {
+		return ""
+	}
+	var args struct {
+		Statement string `json:"statement"`
+	}
+	if err := json.Unmarshal([]byte(detail), &args); err == nil {
+		return strings.TrimSpace(args.Statement)
+	}
+	return ""
+}
+
+func (m *Model) toggleChatToolsExpanded() {
+	anyCollapsed := false
+	for _, e := range m.chatHistory {
+		if e.Role == "tool" && (e.SQL != "" || e.ErrText != "") && !e.Expanded {
+			anyCollapsed = true
+			break
+		}
+	}
+	for i := range m.chatHistory {
+		if m.chatHistory[i].Role == "tool" && (m.chatHistory[i].SQL != "" || m.chatHistory[i].ErrText != "") {
+			m.chatHistory[i].Expanded = anyCollapsed
+		}
+	}
 }
 
 func maxInt(a, b int) int {

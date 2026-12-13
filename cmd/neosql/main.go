@@ -126,7 +126,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		reg := connectors.NewRegistry()
 		reg.Add(conn)
 		defer reg.CloseAll()
-		return launchTUI(ctx, reg, name)
+		return launchTUI(ctx, cmd, reg, name)
 	}
 
 	sources, _ := loadSavedSources()
@@ -151,7 +151,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if len(list) == 0 {
 		return fmt.Errorf("no sources connected; run `neosql <database-url>` or `neosql demo`")
 	}
-	return launchTUI(ctx, reg, list[0].Name)
+	return launchTUI(ctx, cmd, reg, list[0].Name)
 }
 
 func deriveSourceName(dsnOrFile string) string {
@@ -200,23 +200,53 @@ func runDemo(cmd *cobra.Command, args []string) error {
 		}
 	}
 	reg.Add(conn)
-	return launchTUI(ctx, reg, "demo")
+	return launchTUI(ctx, cmd, reg, "demo")
 }
 
-func launchTUI(ctx context.Context, reg *connectors.Registry, sourceName string) error {
+func launchTUI(ctx context.Context, cmd *cobra.Command, reg *connectors.Registry, sourceName string) error {
+	settingsPath, _ := tui.DefaultSettingsPath()
+	saved, _ := tui.LoadSettings(settingsPath)
+
+	effBaseURL := flagBaseURL
+	if effBaseURL == "" {
+		effBaseURL = saved.BaseURL
+	}
+	effModel := flagModel
+	if effModel == "" {
+		effModel = saved.Model
+	}
+	effIncludeSamples := flagIncludeSamples || saved.IncludeSamples
+	effReadOnly := flagReadOnly || saved.ReadOnly
+
+	savedAPIKey, _ := secrets.ResolveAPIKey(effBaseURL, saved.APIKeyHost, saved.APIKeyStorage, saved.APIKeyEncrypted, nil)
+
 	proposals := connectors.NewProposalStore()
-	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: !flagIncludeSamples}
+	runner := &agent.ToolRunner{Registry: reg, Proposals: proposals, NoSamples: !effIncludeSamples}
 	ag := agent.NewAgent(runner, agent.LLMConfig{
-		BaseURL:   flagBaseURL,
-		Model:     flagModel,
-		APIKeyEnv: flagAPIKeyEnv,
-		Offline:   flagOffline,
+		BaseURL:      effBaseURL,
+		Model:        effModel,
+		APIKeyEnv:    flagAPIKeyEnv,
+		APIKey:       savedAPIKey,
+		Offline:      flagOffline,
+		MaxToolSteps: saved.MaxToolSteps,
 	})
 
-	m, err := tui.New(ctx, reg, sourceName, ag, proposals, flagReadOnly)
+	m, err := tui.New(ctx, reg, sourceName, ag, proposals, effReadOnly)
 	if err != nil {
 		return err
 	}
+	ov := tui.RuntimeOverrides{
+		FlagReadOnly:       flagReadOnly,
+		FlagIncludeSamples: flagIncludeSamples,
+	}
+	if cmd != nil && cmd.Flags().Changed("base-url") {
+		ov.FlagBaseURL = flagBaseURL
+	}
+	if cmd != nil && cmd.Flags().Changed("model") {
+		ov.FlagModel = flagModel
+	}
+	m.ApplyRuntimeSettings(ov, saved, settingsPath)
+
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err = p.Run()
 	return err

@@ -218,3 +218,89 @@ func WriteSavedSources(path string, list []SavedSource) error {
 	}
 	return os.WriteFile(path, b, 0o600)
 }
+
+// NormalizeBaseURLHost returns a normalized scheme://host identifier for scoping API keys per host.
+func NormalizeBaseURLHost(baseURL string) string {
+	trimmed := strings.TrimSpace(strings.ToLower(baseURL))
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return strings.TrimRight(trimmed, "/")
+}
+
+// StoreAPIKey stores an API key in the OS keyring scoped to the BaseURL host, falling back to AES-256-GCM.
+func StoreAPIKey(baseURL, apiKey string, passphraseFn func() (string, error)) (StorageKind, *EncryptedBlob, error) {
+	host := NormalizeBaseURLHost(baseURL)
+	if host == "" {
+		return "", nil, errors.New("base URL is required to store API key")
+	}
+	if apiKey == "" {
+		return "", nil, nil
+	}
+	account := "api_key:" + host
+	if err := keyring.Set(keyringService, account, apiKey); err == nil {
+		return StorageKeyring, nil, nil
+	}
+
+	pass := os.Getenv("NEOSQL_PASSPHRASE")
+	if pass == "" && passphraseFn != nil {
+		var err error
+		pass, err = passphraseFn()
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if pass == "" {
+		return "", nil, errors.New("OS keyring unavailable; set NEOSQL_PASSPHRASE to encrypt API key with AES-256-GCM")
+	}
+	enc, err := EncryptAESGCM(apiKey, pass)
+	if err != nil {
+		return "", nil, err
+	}
+	return StorageAESGCM, &enc, nil
+}
+
+// ResolveAPIKey retrieves the API key ONLY for the matching normalized BaseURL host.
+func ResolveAPIKey(baseURL, savedHost string, storage StorageKind, enc *EncryptedBlob, passphraseFn func() (string, error)) (string, error) {
+	host := NormalizeBaseURLHost(baseURL)
+	if host == "" || savedHost == "" || host != savedHost {
+		return "", nil
+	}
+	switch storage {
+	case StorageKeyring:
+		val, err := keyring.Get(keyringService, "api_key:"+host)
+		if err != nil {
+			return "", fmt.Errorf("keyring get api_key:%s: %w", host, err)
+		}
+		return val, nil
+	case StorageAESGCM:
+		if enc == nil {
+			return "", errors.New("missing encrypted API key payload")
+		}
+		pass := os.Getenv("NEOSQL_PASSPHRASE")
+		if pass == "" && passphraseFn != nil {
+			var err error
+			pass, err = passphraseFn()
+			if err != nil {
+				return "", err
+			}
+		}
+		return DecryptAESGCM(*enc, pass)
+	default:
+		return "", nil
+	}
+}
+
+// MaskAPIKey returns a masked representation of an API key for UI display.
+func MaskAPIKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if len(key) <= 8 {
+		return "••••••••"
+	}
+	return key[:4] + "••••" + key[len(key)-4:]
+}
