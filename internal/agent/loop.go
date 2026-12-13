@@ -193,6 +193,7 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 
 	dialect := "unknown"
 	readOnly := false
+	isCSV := false
 	schemaCache := make(map[string]string)
 	var schemaSummary string
 	if a.Runner != nil && a.Runner.Registry != nil {
@@ -204,11 +205,14 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 					schemaCache[source+"\x00"] = string(rawSchema)
 				}
 				schemaSummary = formatCompactSchema(s)
+				if dialect == "sqlite" && len(s.Tables) == 1 && len(s.Tables[0].Columns) > 0 && s.Tables[0].Columns[0].Name == "_row_id" {
+					isCSV = true
+				}
 			}
 		}
 	}
 
-	sysPrompt := SystemPrompt + fmt.Sprintf(
+	sysPrompt := SystemPrompt + "\n\n" + LoadDialectSkills(dialect, isCSV) + fmt.Sprintf(
 		"\n\nCurrent date: %s (current month: %s), timezone: %s.\nActive default data source: %q (dialect: %s, read_only: %v).\n"+
 			"Reuse the schema below without calling describe again for the same table. Never repeat the exact same query.\n"+
 			"If a requested period (like \"this month\" or \"today\") returns 0 rows, do NOT retry the same query: clearly state there is no data for that period and query/display the latest available month instead.",
