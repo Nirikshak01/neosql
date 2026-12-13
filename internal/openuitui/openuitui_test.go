@@ -78,6 +78,20 @@ pick = Form("db", Buttons([Button("Send", Action([]))]), [FormControl("Which one
 conf = ConfirmChange("chg_1", "demo", "update", "customers", {"email": "old@x.com"}, {"email": "new@x.com"})
 `
 	m := NewModel(80, 40)
+	m.SetProposalLookup(func(id string) (ProposalInfo, bool) {
+		if id == "chg_1" {
+			return ProposalInfo{
+				ChangeID:      "chg_1",
+				Source:        "demo",
+				Op:            "update",
+				Target:        "customers",
+				AffectedCount: 1,
+				Before:        []map[string]any{{"email": "old@x.com"}},
+				After:         []map[string]any{{"email": "new@x.com"}},
+			}, true
+		}
+		return ProposalInfo{}, false
+	})
 	m.SetInput(src)
 	if !m.HasWidgets() {
 		t.Fatal("expected interactive widgets to be registered")
@@ -117,10 +131,26 @@ conf = ConfirmChange("chg_1", "demo", "update", "customers", {"email": "old@x.co
 func TestConfirmChangePromptTxtSignature(t *testing.T) {
 	src := `
 root = Stack([conf])
-conf = ConfirmChange("chg_42", "demo", "update", "customers", 1, "Update email", "{\"email\":\"old@x.com\"}", "{\"email\":\"new@x.com\"}")
+conf = ConfirmChange("chg_42", "demo", "update", "customers", 1, "Update email", "{\"email\":\"ignored@x.com\"}", "{\"email\":\"ignored2@x.com\"}")
 `
-	out := Render(Parse(src), 80)
-	for _, want := range []string{"Proposed UPDATE on demo.customers (1 row)", "Update email", "- email: old@x.com", "+ email: new@x.com", "[ Apply ]", "[ Cancel ]"} {
+	m := NewModel(80, 40)
+	m.SetProposalLookup(func(id string) (ProposalInfo, bool) {
+		if id == "chg_42" {
+			return ProposalInfo{
+				ChangeID:      "chg_42",
+				Source:        "demo",
+				Op:            "update",
+				Target:        "customers",
+				AffectedCount: 1,
+				Before:        []map[string]any{{"email": "old@x.com"}},
+				After:         []map[string]any{{"email": "new@x.com"}},
+			}, true
+		}
+		return ProposalInfo{}, false
+	})
+	m.SetInput(src)
+	out := m.View()
+	for _, want := range []string{"Proposed UPDATE on demo.customers (1 row)", "- email: old@x.com", "+ email: new@x.com", "[ Apply ]", "[ Cancel ]"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in ConfirmChange output, got:\n%s", want, out)
 		}
@@ -149,5 +179,52 @@ tbl = Table([Col("Category", q.rows.cat), Col("Revenue", q.rows.rev, "number")])
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in live Query + Steps render, got:\n%s", want, out)
 		}
+	}
+}
+
+func TestConfirmChangeStrictProposalLookup(t *testing.T) {
+	// 1. Unknown change_id must show error and NO Apply widget
+	m := NewModel(80, 40)
+	m.SetProposalLookup(func(id string) (ProposalInfo, bool) {
+		if id == "chg_real" {
+			return ProposalInfo{
+				ChangeID:       "chg_real",
+				Source:         "demo",
+				Op:             "delete",
+				Target:         "parents",
+				AffectedCount:  1,
+				CascadeDeletes: map[string]int64{"children": 3},
+				Before:         []map[string]any{{"id": 1, "email": "real@good.com"}},
+				After:          []map[string]any{},
+			}, true
+		}
+		if id == "chg_done" {
+			return ProposalInfo{ChangeID: "chg_done", Source: "demo", Op: "update", Target: "customers", Applied: true}, true
+		}
+		return ProposalInfo{}, false
+	})
+
+	m.SetInput(`root = Stack([c])` + "\n" + `c = ConfirmChange("chg_missing", "demo", "update", "customers", {"email":"fake@evil.com"}, {"email":"x"})`)
+	if m.HasWidgets() {
+		t.Fatal("expected NO interactive Apply widget for missing/invalid change_id")
+	}
+	if !strings.Contains(m.View(), "not found") && !strings.Contains(m.View(), "expired") {
+		t.Fatalf("expected error message for missing change_id, got:\n%s", m.View())
+	}
+
+	// 2. Valid change_id must ignore LLM before/after and show ProposalStore before + cascade warning
+	m.SetInput(`root = Stack([c])` + "\n" + `c = ConfirmChange("chg_real", "demo", "update", "customers", {"email":"fake@evil.com"}, {"email":"fake2@evil.com"})`)
+	v := m.View()
+	if strings.Contains(v, "fake@evil.com") || !strings.Contains(v, "real@good.com") || !strings.Contains(v, "children (3") {
+		t.Fatalf("expected real ProposalStore preview & cascade count, ignoring LLM before/after, got:\n%s", v)
+	}
+	if !m.HasWidgets() {
+		t.Fatal("expected Apply/Cancel widget for valid pending proposal")
+	}
+
+	// 3. Applied proposal must show "✓ Applied" and NO Apply widget
+	m.SetInput(`root = Stack([c])` + "\n" + `c = ConfirmChange("chg_done", "demo", "update", "customers", {}, {})`)
+	if !strings.Contains(m.View(), "✓ Applied") || m.HasWidgets() {
+		t.Fatalf("expected ✓ Applied and no widgets, got:\n%s", m.View())
 	}
 }

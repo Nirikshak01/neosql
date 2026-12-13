@@ -460,6 +460,7 @@ func (c *SQLiteConnector) executeChangeInTx(ctx context.Context, tx *sql.Tx, cha
 		}
 
 	case OpDelete:
+		cascadeCounts := c.countCascadeDeletesTx(ctx, tx, change.Target, before)
 		whereClause, whereArgs := buildWhere(change.Keys)
 		q := fmt.Sprintf("DELETE FROM %s WHERE %s", qTbl, whereClause)
 		res, err := tx.ExecContext(ctx, q, whereArgs...)
@@ -468,6 +469,13 @@ func (c *SQLiteConnector) executeChangeInTx(ctx context.Context, tx *sql.Tx, cha
 		}
 		affected, _ = res.RowsAffected()
 		after = []map[string]any{}
+		return &PreviewResult{
+			AffectedCount:  affected,
+			CascadeDeletes: cascadeCounts,
+			Before:         before,
+			After:          after,
+			Change:         change,
+		}, nil
 	}
 
 	return &PreviewResult{
@@ -476,6 +484,69 @@ func (c *SQLiteConnector) executeChangeInTx(ctx context.Context, tx *sql.Tx, cha
 		After:         after,
 		Change:        change,
 	}, nil
+}
+
+func (c *SQLiteConnector) countCascadeDeletesTx(ctx context.Context, tx *sql.Tx, parentTable string, beforeRows []map[string]any) map[string]int64 {
+	if len(beforeRows) == 0 {
+		return nil
+	}
+	tblRows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return nil
+	}
+	var tables []string
+	for tblRows.Next() {
+		var name string
+		if tblRows.Scan(&name) == nil && name != parentTable {
+			tables = append(tables, name)
+		}
+	}
+	tblRows.Close()
+
+	var counts map[string]int64
+	for _, childTbl := range tables {
+		fkRows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA foreign_key_list(%s)", quoteIdent(childTbl)))
+		if err != nil {
+			continue
+		}
+		type fkSpec struct {
+			fromCol string
+			toCol   string
+		}
+		var cascades []fkSpec
+		for fkRows.Next() {
+			var id, seq int
+			var refTbl, fromCol, toCol, onUpdate, onDelete, match string
+			if fkRows.Scan(&id, &seq, &refTbl, &fromCol, &toCol, &onUpdate, &onDelete, &match) == nil {
+				if refTbl == parentTable && strings.EqualFold(onDelete, "CASCADE") {
+					cascades = append(cascades, fkSpec{fromCol: fromCol, toCol: toCol})
+				}
+			}
+		}
+		fkRows.Close()
+
+		for _, fk := range cascades {
+			var total int64
+			for _, row := range beforeRows {
+				val, ok := row[fk.toCol]
+				if !ok || val == nil {
+					continue
+				}
+				var cnt int64
+				q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = ?", quoteIdent(childTbl), quoteIdent(fk.fromCol))
+				if tx.QueryRowContext(ctx, q, val).Scan(&cnt) == nil {
+					total += cnt
+				}
+			}
+			if total > 0 {
+				if counts == nil {
+					counts = make(map[string]int64)
+				}
+				counts[childTbl] += total
+			}
+		}
+	}
+	return counts
 }
 
 func buildWhere(keys map[string]any) (string, []any) {

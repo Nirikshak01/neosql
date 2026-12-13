@@ -223,6 +223,26 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		}, nil
 	})
 
+	if proposals != nil {
+		m.openui.SetProposalLookup(func(changeID string) (openuitui.ProposalInfo, bool) {
+			p, ok := proposals.Get(changeID)
+			if !ok || p.Preview == nil {
+				return openuitui.ProposalInfo{}, false
+			}
+			return openuitui.ProposalInfo{
+				ChangeID:       p.ChangeID,
+				Source:         p.Source,
+				Op:             string(p.Preview.Change.Op),
+				Target:         p.Preview.Change.Target,
+				AffectedCount:  p.Preview.AffectedCount,
+				CascadeDeletes: p.Preview.CascadeDeletes,
+				Before:         p.Preview.Before,
+				After:          p.Preview.After,
+				Applied:        p.Applied,
+			}, true
+		})
+	}
+
 	if len(schema.Tables) > 0 {
 		for i, t := range schema.Tables {
 			res, qErr := fetchTablePage(ctx, conn, t, 0, "", "", "")
@@ -363,8 +383,27 @@ func (m Model) handleOpenUIInteraction(msg openuitui.InteractionMsg) (Model, tea
 			}
 			if m.proposals != nil && msg.ChangeID != "" {
 				p, ok := m.proposals.Get(msg.ChangeID)
-				if !ok {
+				if !ok || p.Preview == nil {
 					m.errMsg = fmt.Sprintf("Proposal %s not found or expired", msg.ChangeID)
+					return m, nil
+				}
+				if p.Applied {
+					m.errMsg = fmt.Sprintf("Proposal %s already applied", msg.ChangeID)
+					return m, nil
+				}
+				if p.Preview.Change.Op == connectors.OpUpdate || p.Preview.Change.Op == connectors.OpDelete {
+					freshPrev, prevErr := m.conn.Preview(m.ctx, p.Preview.Change)
+					if prevErr != nil {
+						m.errMsg = fmt.Sprintf("Re-verify failed: %v", prevErr)
+						return m, nil
+					}
+					if !rowsMatchBefore(p.Preview.Before, freshPrev.Before) {
+						m.errMsg = "Row changed since proposal was created; please re-propose"
+						return m, nil
+					}
+				}
+				if err := m.proposals.MarkApplied(msg.ChangeID); err != nil {
+					m.errMsg = err.Error()
 					return m, nil
 				}
 				rec, err := m.conn.Apply(m.ctx, p.Preview.Change)
@@ -372,7 +411,16 @@ func (m Model) handleOpenUIInteraction(msg openuitui.InteractionMsg) (Model, tea
 					m.errMsg = err.Error()
 					return m, nil
 				}
-				m.proposals.Delete(msg.ChangeID)
+				m.openui.ClearQueryCache()
+				m.openui.Rerender()
+				if s, err := m.conn.Schema(m.ctx, false); err == nil {
+					m.schema = s
+					for _, t := range s.Tables {
+						if res, qErr := fetchTablePage(m.ctx, m.conn, t, 0, "", "", ""); qErr == nil {
+							m.allTables[t.Name] = res
+						}
+					}
+				}
 				m.statusMsg = fmt.Sprintf("Applied %s on %s (%d row)", rec.Op, rec.Target, rec.AffectedCount)
 				return m, m.reloadCurrentTableCmd()
 			}
@@ -1256,6 +1304,24 @@ func (m Model) rightPaneWidth() int {
 		return m.width
 	}
 	return maxInt(m.width-m.leftPaneWidth(), 30)
+}
+
+func rowsMatchBefore(a, b []map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if len(a[i]) != len(b[i]) {
+			return false
+		}
+		for k, va := range a[i] {
+			vb, ok := b[i][k]
+			if !ok || fmt.Sprintf("%v", va) != fmt.Sprintf("%v", vb) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func maxInt(a, b int) int {

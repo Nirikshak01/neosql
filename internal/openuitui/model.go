@@ -40,6 +40,21 @@ func NewModel(width, height int) Model {
 	}
 }
 
+// SetProposalLookup sets the authoritative ProposalStore lookup callback for ConfirmChange.
+func (m *Model) SetProposalLookup(fn ProposalLookup) {
+	m.ctx.ProposalLookup = fn
+}
+
+// ClearQueryCache clears cached Query() results so the next render re-executes live queries.
+func (m *Model) ClearQueryCache() {
+	m.ctx.QueryCache = nil
+}
+
+// Rerender forces an immediate re-render of the current OpenUI Lang source.
+func (m *Model) Rerender() {
+	m.rerender()
+}
+
 // SetQueryExecutor sets an optional callback for live Query("query", ...) evaluation.
 func (m *Model) SetQueryExecutor(fn QueryExecutor) {
 	m.ctx.QueryFn = fn

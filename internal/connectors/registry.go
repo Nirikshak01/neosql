@@ -77,16 +77,26 @@ type PendingProposal struct {
 	Source    string         `json:"source"`
 	Preview   *PreviewResult `json:"preview"`
 	CreatedAt time.Time      `json:"created_at"`
+	Applied   bool           `json:"applied,omitempty"`
+	AppliedAt time.Time      `json:"applied_at,omitempty"`
 }
 
 // ProposalStore stores proposed changes in memory until applied or expired.
 type ProposalStore struct {
 	mu    sync.Mutex
 	items map[string]PendingProposal
+	ttl   time.Duration
 }
 
 func NewProposalStore() *ProposalStore {
-	return &ProposalStore{items: make(map[string]PendingProposal)}
+	return NewProposalStoreWithTTL(15 * time.Minute)
+}
+
+func NewProposalStoreWithTTL(ttl time.Duration) *ProposalStore {
+	return &ProposalStore{
+		items: make(map[string]PendingProposal),
+		ttl:   ttl,
+	}
 }
 
 func (p *ProposalStore) Put(source string, preview *PreviewResult) PendingProposal {
@@ -107,7 +117,35 @@ func (p *ProposalStore) Get(id string) (PendingProposal, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	prop, ok := p.items[id]
-	return prop, ok
+	if !ok {
+		return PendingProposal{}, false
+	}
+	if p.ttl > 0 && !prop.Applied && time.Since(prop.CreatedAt) > p.ttl {
+		delete(p.items, id)
+		return PendingProposal{}, false
+	}
+	return prop, true
+}
+
+// MarkApplied atomically marks a pending proposal as applied, refusing duplicates or expired entries.
+func (p *ProposalStore) MarkApplied(id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prop, ok := p.items[id]
+	if !ok {
+		return fmt.Errorf("proposal %s not found or expired", id)
+	}
+	if p.ttl > 0 && !prop.Applied && time.Since(prop.CreatedAt) > p.ttl {
+		delete(p.items, id)
+		return fmt.Errorf("proposal %s expired", id)
+	}
+	if prop.Applied {
+		return fmt.Errorf("proposal %s already applied", id)
+	}
+	prop.Applied = true
+	prop.AppliedAt = time.Now().UTC()
+	p.items[id] = prop
+	return nil
 }
 
 func (p *ProposalStore) Delete(id string) {

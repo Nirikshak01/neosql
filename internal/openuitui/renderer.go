@@ -41,19 +41,36 @@ type WidgetState struct {
 	Target   string
 }
 
+// ProposalInfo is the authoritative preview state from ProposalStore.
+type ProposalInfo struct {
+	ChangeID       string
+	Source         string
+	Op             string
+	Target         string
+	AffectedCount  int64
+	CascadeDeletes map[string]int64
+	Before         []map[string]any
+	After          []map[string]any
+	Applied        bool
+}
+
+// ProposalLookup resolves a change_id against the authoritative ProposalStore.
+type ProposalLookup func(changeID string) (ProposalInfo, bool)
+
 // QueryExecutor executes a live read-only query referenced by OpenUI Query() calls.
 type QueryExecutor func(source, statement string) (map[string]any, error)
 
 // RenderContext holds state during a single render pass.
 type RenderContext struct {
-	Program      *Program
-	Width        int
-	FocusedIdx   int
-	WidgetStates map[string]*WidgetState
-	Widgets      []*WidgetState
-	QueryFn      QueryExecutor
-	QueryCache   map[string]Node
-	Locals       map[string]Node
+	Program        *Program
+	Width          int
+	FocusedIdx     int
+	WidgetStates   map[string]*WidgetState
+	Widgets        []*WidgetState
+	QueryFn        QueryExecutor
+	QueryCache     map[string]Node
+	ProposalLookup ProposalLookup
+	Locals         map[string]Node
 }
 
 // Render renders a parsed Program to a Lip Gloss string for the given terminal width.
@@ -736,66 +753,70 @@ func (ctx *RenderContext) renderEditableTable(n Node, width int, visited map[str
 }
 
 func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[string]bool) string {
-	// Supports:
-	// 1. ConfirmChange({change_id, source, op, target, before, after})
-	// 2. ConfirmChange(changeId, source, op, target, beforeObj, afterObj)
-	// 3. ConfirmChange(changeId, source, op, target, affectedCount, summary, beforeJson, afterJson) (prompt.txt)
-	var changeID, source, op, target, summary string
-	var affected float64
-	var before, after map[string]string
-
+	// Strictly resolve by change_id from ProposalStore; ignore any LLM-supplied before/after.
+	var changeID string
 	if len(n.Args) == 1 && n.Args[0].Kind == KindObject {
-		obj := n.Args[0].Fields
-		changeID = ctx.asString(obj["change_id"], visited)
-		source = ctx.asString(obj["source"], visited)
-		op = ctx.asString(obj["op"], visited)
-		target = ctx.asString(obj["target"], visited)
-		before = ctx.nodeToFlatMap(obj["before"], visited)
-		after = ctx.nodeToFlatMap(obj["after"], visited)
+		changeID = ctx.asString(n.Args[0].Fields["change_id"], visited)
 	} else {
 		changeID = ctx.argStr(n, 0)
-		source = ctx.argStr(n, 1)
-		op = ctx.argStr(n, 2)
-		target = ctx.argStr(n, 3)
-		if len(n.Args) > 4 && ctx.resolve(n.Args[4], visited).Kind == KindNumber {
-			affected = ctx.argNum(n, 4)
-			summary = ctx.argStr(n, 5)
-			if len(n.Args) > 6 {
-				before = ctx.nodeToFlatMap(n.Args[6], visited)
-			}
-			if len(n.Args) > 7 {
-				after = ctx.nodeToFlatMap(n.Args[7], visited)
-			}
-		} else {
-			if len(n.Args) > 4 {
-				before = ctx.nodeToFlatMap(n.Args[4], visited)
-			}
-			if len(n.Args) > 5 {
-				after = ctx.nodeToFlatMap(n.Args[5], visited)
-			}
-		}
 	}
 
-	wID := "confirm:" + changeID + ":" + target
-	w := ctx.registerWidget(wID, WidgetConfirmChange, fmt.Sprintf("%s %s.%s", strings.ToUpper(op), source, target), []Option{
+	if ctx.ProposalLookup == nil {
+		return styleCard.Width(maxInt(width-2, 24)).Render(
+			lipgloss.NewStyle().Foreground(ColorError).Render("ConfirmChange error: ProposalStore not connected (Apply disabled)"),
+		)
+	}
+	if changeID == "" {
+		return styleCard.Width(maxInt(width-2, 24)).Render(
+			lipgloss.NewStyle().Foreground(ColorError).Render("ConfirmChange error: missing change_id (Apply disabled)"),
+		)
+	}
+	prop, ok := ctx.ProposalLookup(changeID)
+	if !ok {
+		return styleCard.Width(maxInt(width-2, 24)).Render(
+			lipgloss.NewStyle().Foreground(ColorError).Render(fmt.Sprintf("Proposal %q not found or expired (Apply disabled)", changeID)),
+		)
+	}
+	if prop.Applied {
+		return styleCard.Width(maxInt(width-2, 24)).Render(
+			lipgloss.NewStyle().Bold(true).Foreground(ColorSuccess).Render(fmt.Sprintf("✓ Applied (%s on %s.%s)", strings.ToUpper(prop.Op), prop.Source, prop.Target)),
+		)
+	}
+
+	before := flatAnyMap(prop.Before)
+	after := flatAnyMap(prop.After)
+
+	wID := "confirm:" + changeID + ":" + prop.Target
+	w := ctx.registerWidget(wID, WidgetConfirmChange, fmt.Sprintf("%s %s.%s", strings.ToUpper(prop.Op), prop.Source, prop.Target), []Option{
 		{Value: "apply", Label: "Apply"},
 		{Value: "cancel", Label: "Cancel"},
 	})
 	w.ChangeID = changeID
-	w.Source = source
-	w.Op = op
-	w.Target = target
+	w.Source = prop.Source
+	w.Op = prop.Op
+	w.Target = prop.Target
 	focused := ctx.isFocused(w)
 
 	var lines []string
-	hdr := fmt.Sprintf("Proposed %s on %s.%s", strings.ToUpper(op), source, target)
-	if affected > 0 {
-		hdr += fmt.Sprintf(" (%.0f row)", affected)
+	hdr := fmt.Sprintf("Proposed %s on %s.%s", strings.ToUpper(prop.Op), prop.Source, prop.Target)
+	if prop.AffectedCount > 0 {
+		hdr += fmt.Sprintf(" (%d row)", prop.AffectedCount)
 	}
 	lines = append(lines, styleAccent.Render(hdr))
-	if summary != "" {
-		lines = append(lines, styleMuted.Render(summary))
+
+	if len(prop.CascadeDeletes) > 0 {
+		var cParts []string
+		var cTables []string
+		for k := range prop.CascadeDeletes {
+			cTables = append(cTables, k)
+		}
+		sort.Strings(cTables)
+		for _, tbl := range cTables {
+			cParts = append(cParts, fmt.Sprintf("%s (%d rows)", tbl, prop.CascadeDeletes[tbl]))
+		}
+		lines = append(lines, lipgloss.NewStyle().Bold(true).Foreground(ColorWarn).Render("⚠ Cascade delete: "+strings.Join(cParts, ", ")))
 	}
+
 	keys := unionKeys(before, after)
 	for _, k := range keys {
 		bVal, hasB := before[k]
@@ -833,6 +854,21 @@ func (ctx *RenderContext) renderConfirmChange(n Node, width int, visited map[str
 		box = styleHighlight
 	}
 	return box.Width(maxInt(width-2, 24)).Render(strings.Join(lines, "\n"))
+}
+
+func flatAnyMap(rows []map[string]any) map[string]string {
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(rows[0]))
+	for k, v := range rows[0] {
+		if v == nil {
+			out[k] = "NULL"
+		} else {
+			out[k] = fmt.Sprintf("%v", v)
+		}
+	}
+	return out
 }
 
 func (ctx *RenderContext) renderBarChart(n Node, width int, visited map[string]bool) string {

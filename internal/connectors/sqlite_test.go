@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Nirikshak01/neosql-ui/internal/guard"
 )
@@ -113,5 +114,57 @@ func TestSQLiteConnector_PreviewAndApply(t *testing.T) {
 	}
 	if check2.Rows[0][0] != "vip" {
 		t.Fatalf("expected segment=vip after Apply, got %v", check2.Rows[0][0])
+	}
+}
+
+func TestProposalStore_ExpiryAndSingleApply(t *testing.T) {
+	ps := NewProposalStoreWithTTL(20 * time.Millisecond)
+	prop := ps.Put("demo", &PreviewResult{AffectedCount: 1})
+
+	if _, ok := ps.Get(prop.ChangeID); !ok {
+		t.Fatal("expected proposal to be present before expiry")
+	}
+	if err := ps.MarkApplied(prop.ChangeID); err != nil {
+		t.Fatalf("first MarkApplied failed: %v", err)
+	}
+	if err := ps.MarkApplied(prop.ChangeID); err == nil {
+		t.Fatal("expected second MarkApplied to fail (single-use)")
+	}
+
+	ps2 := NewProposalStoreWithTTL(15 * time.Millisecond)
+	prop2 := ps2.Put("demo", &PreviewResult{AffectedCount: 1})
+	time.Sleep(25 * time.Millisecond)
+	if _, ok := ps2.Get(prop2.ChangeID); ok {
+		t.Fatal("expected proposal to expire after TTL")
+	}
+}
+
+func TestSQLiteConnector_PreviewCascadeCount(t *testing.T) {
+	conn, err := NewSQLiteConnector("casc", ":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	err = conn.ExecInit(ctx, `
+		CREATE TABLE parents (id INTEGER PRIMARY KEY, name TEXT);
+		CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id) ON DELETE CASCADE);
+		INSERT INTO parents VALUES (1, 'P1');
+		INSERT INTO children VALUES (10, 1), (11, 1), (12, 1);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := conn.Preview(ctx, Change{
+		Op:     OpDelete,
+		Target: "parents",
+		Keys:   map[string]any{"id": 1},
+	})
+	if err != nil {
+		t.Fatalf("Preview delete: %v", err)
+	}
+	if prev.CascadeDeletes["children"] != 3 {
+		t.Fatalf("expected CascadeDeletes[children]=3, got %+v", prev.CascadeDeletes)
 	}
 }

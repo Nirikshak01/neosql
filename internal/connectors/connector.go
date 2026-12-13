@@ -57,10 +57,11 @@ type Change struct {
 
 // PreviewResult shows the impact of a Change without committing it.
 type PreviewResult struct {
-	AffectedCount int64            `json:"affected_count"`
-	Before        []map[string]any `json:"before,omitempty"`
-	After         []map[string]any `json:"after,omitempty"`
-	Change        Change           `json:"change"`
+	AffectedCount  int64            `json:"affected_count"`
+	CascadeDeletes map[string]int64 `json:"cascade_deletes,omitempty"`
+	Before         []map[string]any `json:"before,omitempty"`
+	After          []map[string]any `json:"after,omitempty"`
+	Change         Change           `json:"change"`
 }
 
 // AuditRecord records a committed Change.
