@@ -248,3 +248,38 @@ func TestTUIConfirmChangeSingleApplyAndStaleCheck(t *testing.T) {
 		t.Fatalf("expected stale-row conflict error, got errMsg=%q", m.errMsg)
 	}
 }
+
+func TestTUI_LoadingEmptyErrorStatesAndScroll(t *testing.T) {
+	m := setupDemoModel(t)
+
+	// Empty filter result state
+	m.filterText = "definitely_no_such_row_xyz"
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = next.(Model)
+	if cmd != nil {
+		next, _ = m.Update(cmd())
+		m = next.(Model)
+	}
+	if !strings.Contains(m.View(), "0 rows") {
+		t.Fatalf("expected empty 0 rows hint, got:\n%s", m.View())
+	}
+
+	// Error state shown and cleared on Esc
+	m.errMsg = "simulated error"
+	if !strings.Contains(m.View(), "simulated error") {
+		t.Fatalf("expected error in View, got:\n%s", m.View())
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.errMsg != "" {
+		t.Fatalf("expected Esc to clear errMsg, got %q", m.errMsg)
+	}
+
+	// OpenUI loading state when streaming with empty output
+	m.activeTab = tabOpenUI
+	m.streaming = true
+	m.openui.SetInput("")
+	if !strings.Contains(m.View(), "Waiting for OpenUI stream") {
+		t.Fatalf("expected OpenUI loading state, got:\n%s", m.View())
+	}
+}

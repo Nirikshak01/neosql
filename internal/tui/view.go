@@ -177,6 +177,9 @@ func (m Model) renderTableTab(w, h int) string {
 		roNotice = " · Read-Only (no PK)"
 	}
 	metaLine := styleBold.Render(tm.Name) + styleMuted.Render(fmt.Sprintf(" (%d rows · Page %d%s · [t] Next Table)", tm.RowCount, m.page+1, roNotice))
+	if m.loadingTable {
+		metaLine += "  " + styleAccent.Render("Loading…")
+	}
 	if m.filterText != "" {
 		metaLine += "  " + styleAccent.Render("Filter: "+m.filterText)
 	}
@@ -197,7 +200,11 @@ func (m Model) renderTableTab(w, h int) string {
 		gridH = maxInt((h-9)/2, 6)
 	}
 	if m.tableResult != nil && len(m.tableResult.Columns) > 0 {
-		lines = append(lines, m.renderInteractiveGrid(m.tableResult, tm.Columns, w, gridH))
+		if len(m.tableResult.Rows) == 0 {
+			lines = append(lines, styleMuted.Render("(0 rows — press [Esc] to clear filter or [a] to add a row)"))
+		} else {
+			lines = append(lines, m.renderInteractiveGrid(m.tableResult, tm.Columns, w, gridH))
+		}
 	} else {
 		lines = append(lines, styleMuted.Render("(no rows)"))
 	}
@@ -447,6 +454,9 @@ func (m Model) renderSQLTab(w, h int) string {
 
 func (m Model) renderOpenUITab(w, h int) string {
 	if m.openui.Raw() == "" {
+		if m.streaming {
+			return styleAccent.Render("▌ Waiting for OpenUI stream…")
+		}
 		if m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline) {
 			return styleMuted.Render("Ask a question in the left AI prompt pane (press [Tab] to focus) to render live OpenUI charts, tables, and diffs here.")
 		}

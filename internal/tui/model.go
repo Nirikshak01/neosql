@@ -102,6 +102,7 @@ type Model struct {
 	// Right pane: [1] Dashboard
 	tableResult    *connectors.QueryResult
 	allTables      map[string]*connectors.QueryResult
+	loadingTable   bool
 	dashScroll     int
 	cursorRow      int
 	cursorCol      int
@@ -283,6 +284,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case queryLoadedMsg:
+		m.loadingTable = false
 		if msg.err != nil {
 			m.errMsg = msg.err.Error()
 		} else {
@@ -815,7 +817,19 @@ func (m Model) handleTableKey(k string) (Model, tea.Cmd) {
 		m.filterInput.SetValue(m.filterText)
 		m.filterInput.Focus()
 		return m, nil
+	case "r":
+		m.loadingTable = true
+		if s, err := m.conn.Schema(m.ctx, false); err == nil {
+			m.schema = s
+			for _, t := range s.Tables {
+				if res, qErr := fetchTablePage(m.ctx, m.conn, t, 0, "", "", ""); qErr == nil {
+					m.allTables[t.Name] = res
+				}
+			}
+		}
+		return m, m.reloadCurrentTableCmd()
 	case "esc":
+		m.errMsg = ""
 		if m.filterText != "" {
 			m.filterText = ""
 			m.filterInput.SetValue("")
