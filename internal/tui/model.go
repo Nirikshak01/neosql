@@ -287,8 +287,29 @@ func (m *Model) ApplyRuntimeSettings(ov RuntimeOverrides, s Settings, settingsPa
 	m.readOnly = ov.FlagReadOnly || s.ReadOnly || (m.conn != nil && m.conn.ReadOnly())
 	if s.Theme != "" {
 		ApplyTheme(s.Theme)
+		m.applyThemeToInputs()
 		m.openui.Rerender()
 	}
+}
+
+func (m *Model) applyThemeToInputs() {
+	base := withBg(lipgloss.NewStyle())
+	m.chatInput.FocusedStyle.Base = base
+	m.chatInput.BlurredStyle.Base = base
+	m.chatInput.FocusedStyle.Text = styleText
+	m.chatInput.BlurredStyle.Text = styleText
+	m.chatInput.FocusedStyle.Placeholder = styleMuted
+	m.chatInput.BlurredStyle.Placeholder = styleMuted
+	m.chatInput.FocusedStyle.Prompt = styleAccent
+	m.chatInput.BlurredStyle.Prompt = styleMuted
+	m.chatInput.FocusedStyle.CursorLine = base
+	m.chatInput.BlurredStyle.CursorLine = base
+	m.filterInput.TextStyle = styleText
+	m.filterInput.PlaceholderStyle = styleMuted
+	m.editInput.TextStyle = styleText
+	m.editInput.PlaceholderStyle = styleMuted
+	m.sqlInput.TextStyle = styleText
+	m.sqlInput.PlaceholderStyle = styleMuted
 }
 
 func (m Model) Init() tea.Cmd {

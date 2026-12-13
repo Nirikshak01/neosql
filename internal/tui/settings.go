@@ -371,6 +371,7 @@ func (m *Model) cycleTheme(delta int) {
 	idx = (idx + delta + len(ThemeNames)) % len(ThemeNames)
 	m.settingsState.draft.Theme = ThemeNames[idx]
 	ApplyTheme(m.settingsState.draft.Theme)
+	m.applyThemeToInputs()
 	m.openui.Rerender()
 }
 
@@ -426,6 +427,7 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "esc":
 		// Revert live-previewed theme if not saved
 		ApplyTheme(m.settingsState.prevTheme)
+		m.applyThemeToInputs()
 		m.openui.Rerender()
 		m.showSettings = false
 		return m, nil
@@ -503,11 +505,13 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.settingsState.apiKeyInput.SetValue("")
 			m.settingsState.maxStepsInput.SetValue(strconv.Itoa(def.MaxToolSteps))
 			ApplyTheme(def.Theme)
+			m.applyThemeToInputs()
 			m.openui.Rerender()
 			m.settingsState.testStatus = "Reset to defaults (press Save to persist)"
 			m.settingsState.testErr = ""
 		case settingsRowClose:
 			ApplyTheme(m.settingsState.prevTheme)
+			m.applyThemeToInputs()
 			m.openui.Rerender()
 			m.showSettings = false
 		}
@@ -547,6 +551,7 @@ func (m Model) saveAndApplySettings() (Model, tea.Cmd) {
 	m.settings = s
 	m.readOnly = s.ReadOnly || m.flagReadOnly || (m.conn != nil && m.conn.ReadOnly())
 	ApplyTheme(s.Theme)
+	m.applyThemeToInputs()
 	m.openui.Rerender()
 
 	if m.ag != nil {

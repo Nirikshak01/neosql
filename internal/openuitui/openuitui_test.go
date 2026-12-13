@@ -317,3 +317,50 @@ func TestAllComponents_NormalEmptyErrorSmallTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestTableAndChart_NamedColumnsVsRowIndexError(t *testing.T) {
+	queryFn := func(source, stmt string) (map[string]any, error) {
+		return map[string]any{
+			"columns": []string{"id", "customer_name", "total_amount"},
+			"rows": [][]any{
+				{1, "Rohan Kapoor", 27600},
+				{2, "Aarav Sharma", 15400},
+			},
+			"elapsed_ms": 1,
+			"truncated":  false,
+		}, nil
+	}
+
+	// 1. Mistaken rows[0] indexing in Col must be rejected with clear error
+	badSrc := `
+data = Query("query", {"source": "store", "statement": "SELECT id, customer_name, total_amount FROM orders"}, {"columns": [], "rows": []})
+tbl = Table([Col("Order ID", data.rows[0]), Col("Customer", data.rows[1])])
+root = Stack([tbl])
+`
+	badCtx := &RenderContext{
+		Program: Parse(badSrc),
+		Width:   90,
+		QueryFn: queryFn,
+	}
+	badOut := RenderWithContext(badCtx)
+	if !strings.Contains(badOut, "rows[0]") && !strings.Contains(badOut, "named column") {
+		t.Fatalf("expected explicit error rejecting data.rows[0] in Col, got:\n%s", badOut)
+	}
+
+	// 2. Named column plucking data.rows.<col> renders each column properly
+	goodSrc := `
+data = Query("query", {"source": "store", "statement": "SELECT id, customer_name, total_amount FROM orders"}, {"columns": [], "rows": []})
+tbl = Table([Col("Order ID", data.rows.id, "number"), Col("Customer", data.rows.customer_name), Col("Amount (₹)", data.rows.total_amount, "number")])
+chart = BarChart(data.rows.customer_name, [Series("Amount (₹)", data.rows.total_amount)])
+root = Stack([tbl, chart])
+`
+	goodCtx := &RenderContext{
+		Program: Parse(goodSrc),
+		Width:   90,
+		QueryFn: queryFn,
+	}
+	goodOut := RenderWithContext(goodCtx)
+	if !strings.Contains(goodOut, "Rohan Kapoor") || !strings.Contains(goodOut, "Aarav Sharma") || !strings.Contains(goodOut, "27600") {
+		t.Fatalf("expected named columns table and chart to render values, got:\n%s", goodOut)
+	}
+}

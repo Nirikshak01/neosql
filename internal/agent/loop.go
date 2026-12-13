@@ -608,7 +608,7 @@ func (a *Agent) runOfflineFallback(ctx context.Context, source string, prompt st
 		lb, _ := json.Marshal(labels)
 		vb, _ := json.Marshal(values)
 		out = fmt.Sprintf(
-			"root = Stack([badge, hdr, chart, details])\nbadge = SourceBadge(%q, %q, %v)\nhdr = CardHeader(\"Revenue trend\", \"Monthly totals\")\nchart = LineChart(%s, [Series(\"Revenue ($)\", %s)])\ndetails = QueryDetails(%q, %q, %d, %d, %v)",
+			"root = Stack([badge, hdr, chart, details])\nbadge = SourceBadge(%q, %q, %v)\nhdr = CardHeader(\"Revenue trend\", \"Monthly totals\")\nchart = LineChart(%s, [Series(\"Revenue (₹)\", %s)])\ndetails = QueryDetails(%q, %q, %d, %d, %v)",
 			source, conn.Engine(), conn.ReadOnly(),
 			string(lb), string(vb),
 			source, sql, res.ElapsedMs, len(res.Rows), res.Truncated,

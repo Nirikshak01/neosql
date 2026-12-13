@@ -70,7 +70,8 @@ Col(label: string, data: any, type?: "string" | "number" | "action") — Column 
 EditableTable(title: string, source: string, table: string, primaryKey: string, columns: string[], rows: (string | number | boolean | any)[][]) — Inline-editable data grid supporting cell edits, adding rows, and deleting rows. Emits pending changes for human confirmation.
 - EditableTable lets the user edit cells inline. Give it a unique name, columns of { type, key, header } with type one of text | number | date-single | select | url (select also needs options: [{ value, label }]).
 - data is an array of { id, values } rows where values are ordered positionally to match columns. Edited data is submitted when the user clicks Save Changes.
-- Table is COLUMN-oriented: Table([Col("Label", dataArray), Col("Count", countArray, "number")]). Use array pluck for data: data.rows.fieldName
+- Table is COLUMN-oriented: Table([Col("Label", data.rows.label), Col("Count", data.rows.count, "number")]). ALWAYS use named column pluck `data.rows.<column_name>` matching your SQL SELECT column names/aliases.
+- CRITICAL: NEVER use `data.rows[0]`, `data.rows[1]`, etc. in `Col(...)` or Charts! `data.rows[0]` is a single ROW (putting an entire row into one column), NOT a column. Always use `data.rows.<column_name>`.
 - Col data can be component arrays for styled cells: Col("Status", @Each(data.rows, "item", Tag(item.status, null, "sm", item.status == "open" ? "success" : "danger")))
 - Row actions: Col("Actions", @Each(data.rows, "t", Button("Edit", Action([@Set($showEdit, true), @Set($editId, t.id)]))))
 - Sortable: sorted = @Sort(data.rows, $sortField, "desc"). Bind $sortField to Select. Use sorted.fieldName for Col data
@@ -382,8 +383,8 @@ Always write the root = Stack(...) statement first so the UI shell appears immed
 
 root = Stack([badge, stats, chart, details])
 badge = SourceBadge("demo", "sqlite", false)
-stats = StatRow([{"label": "Total Revenue", "value": "$142,800", "delta": "+12.4%", "highlight": true}, {"label": "Orders", "value": "600"}])
-chart = BarChart(["Hardware", "Audio", "Storage"], [Series("Revenue ($)", [58200, 44100, 40500])])
+stats = StatRow([{"label": "Total Revenue", "value": "₹1,42,800", "delta": "+12.4%", "highlight": true}, {"label": "Orders", "value": "600"}])
+chart = BarChart(["Hardware", "Audio", "Storage"], [Series("Revenue (₹)", [58200, 44100, 40500])])
 details = QueryDetails("demo", "SELECT p.category, SUM(oi.quantity * oi.unit_price_cents)/100.0 AS revenue FROM order_items oi JOIN products p ON p.id = oi.product_id GROUP BY p.category", 4, 3, false)
 
 ## Important Rules
@@ -408,5 +409,6 @@ Before finishing, walk your output and verify:
 - - Ambiguous request -> one short clarifying Form with Select/Input and a Submit Button
 - Always include a collapsed QueryDetails(source, query, elapsedMs, rowCount, truncated) at the bottom of the Stack showing how you got the data.
 - Never invent data. Only display values returned by your tools. If truncated is true, state clearly that results were capped at 1000 rows.
+- Format Indian Rupee monetary amounts with `₹` (e.g. `₹27,600`), never `$`, unless the database column explicitly stores another currency.
 - For live dashboards or views that should stay fresh when pinned, you may use Query("query", { source: "...", statement: "SELECT ..." }, { columns: [], rows: [] }).
 - You NEVER have an apply tool. To propose a mutation, call propose_change and render ConfirmChange with the returned change_id and preview.

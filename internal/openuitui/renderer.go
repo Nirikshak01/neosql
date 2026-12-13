@@ -815,6 +815,31 @@ func (ctx *RenderContext) renderStatRow(n Node, width int, visited map[string]bo
 	return lipgloss.JoinHorizontal(lipgloss.Top, padBetween(cards, " ")...)
 }
 
+func (ctx *RenderContext) checkRowIndexExpr(n Node, visited map[string]bool) string {
+	cur := n
+	seen := 0
+	for cur.Kind == KindRef && seen < 8 {
+		seen++
+		if ctx.Program == nil {
+			break
+		}
+		target, ok := ctx.Program.Bindings[cur.Name]
+		if !ok {
+			break
+		}
+		cur = target
+	}
+	if cur.Kind == KindIndex && cur.Target != nil {
+		if cur.Target.Kind == KindMember && cur.Target.Name == "rows" {
+			return "[Error: rows[i] selects a single row, not a column — use named column pluck like data.rows.<column_name>]"
+		}
+		if cur.Target.Kind == KindRef && cur.Target.Name == "rows" {
+			return "[Error: rows[i] selects a single row, not a column — use named column pluck like data.rows.<column_name>]"
+		}
+	}
+	return ""
+}
+
 func (ctx *RenderContext) renderTable(n Node, width int, visited map[string]bool) string {
 	if len(n.Args) == 0 {
 		return ""
@@ -840,6 +865,9 @@ func (ctx *RenderContext) renderTable(n Node, width int, visited map[string]bool
 		typ := ctx.argStr(c, 2)
 		dataNode := Node{Kind: KindArray}
 		if len(c.Args) > 1 {
+			if errMsg := ctx.checkRowIndexExpr(c.Args[1], visited); errMsg != "" {
+				return withOptBg(lipgloss.NewStyle().Foreground(ColorError), ColorBg).Render(errMsg)
+			}
 			dataNode = ctx.resolve(c.Args[1], visited)
 		}
 		var vals []string
@@ -1034,6 +1062,11 @@ func flatAnyMap(rows []map[string]any) map[string]string {
 }
 
 func (ctx *RenderContext) renderBarChart(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) > 0 {
+		if errMsg := ctx.checkRowIndexExpr(n.Args[0], visited); errMsg != "" {
+			return withOptBg(lipgloss.NewStyle().Foreground(ColorError), ColorBg).Render(errMsg)
+		}
+	}
 	labels := ctx.extractStringSlice(n, 0, visited)
 	seriesList := ctx.extractSeries(n, 1, visited)
 	if len(labels) == 0 || len(seriesList) == 0 {
@@ -1100,6 +1133,11 @@ func (ctx *RenderContext) renderBarChart(n Node, width int, visited map[string]b
 }
 
 func (ctx *RenderContext) renderLineChart(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) > 0 {
+		if errMsg := ctx.checkRowIndexExpr(n.Args[0], visited); errMsg != "" {
+			return withOptBg(lipgloss.NewStyle().Foreground(ColorError), ColorBg).Render(errMsg)
+		}
+	}
 	labels := ctx.extractStringSlice(n, 0, visited)
 	seriesList := ctx.extractSeries(n, 1, visited)
 	if len(labels) == 0 || len(seriesList) == 0 {
@@ -1162,6 +1200,16 @@ func (ctx *RenderContext) renderLineChart(n Node, width int, visited map[string]
 }
 
 func (ctx *RenderContext) renderPieChart(n Node, width int, visited map[string]bool) string {
+	if len(n.Args) > 0 {
+		if errMsg := ctx.checkRowIndexExpr(n.Args[0], visited); errMsg != "" {
+			return withOptBg(lipgloss.NewStyle().Foreground(ColorError), ColorBg).Render(errMsg)
+		}
+	}
+	if len(n.Args) > 1 {
+		if errMsg := ctx.checkRowIndexExpr(n.Args[1], visited); errMsg != "" {
+			return withOptBg(lipgloss.NewStyle().Foreground(ColorError), ColorBg).Render(errMsg)
+		}
+	}
 	labels := ctx.extractStringSlice(n, 0, visited)
 	var vals []float64
 	if len(n.Args) > 1 {
@@ -1490,11 +1538,12 @@ func renderGridTable(headers []string, rows [][]string, isNum []bool, maxWidth i
 
 	var hdrCells []string
 	for i, h := range headers {
-		hdrCells = append(hdrCells, " "+styleHeaderCell.Render(fmt.Sprintf("%-*s", colW[i], truncate(h, colW[i])))+" ")
+		hdrCells = append(hdrCells, styleHeaderCell.Render(" "+fmt.Sprintf("%-*s", colW[i], truncate(h, colW[i]))+" "))
 	}
 	out = append(out, borderSt.Render("│")+strings.Join(hdrCells, borderSt.Render("│"))+borderSt.Render("│"))
 	out = append(out, borderSt.Render(mid))
 
+	cellSt := withOptBg(lipgloss.NewStyle().Foreground(ColorText), ColorBg)
 	for _, r := range rows {
 		var cells []string
 		for i := range headers {
@@ -1508,7 +1557,7 @@ func renderGridTable(headers []string, rows [][]string, isNum []bool, maxWidth i
 			} else {
 				t = fmt.Sprintf("%-*s", colW[i], t)
 			}
-			cells = append(cells, " "+lipgloss.NewStyle().Foreground(ColorText).Render(t)+" ")
+			cells = append(cells, cellSt.Render(" "+t+" "))
 		}
 		out = append(out, borderSt.Render("│")+strings.Join(cells, borderSt.Render("│"))+borderSt.Render("│"))
 	}
