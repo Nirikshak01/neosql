@@ -361,7 +361,7 @@ Use these shapes as minimal Query defaults:
 - query: `{"columns":[],"rows":[],"truncated":false,"elapsed_ms":0}`
 - propose_change: `{"change_id":"","affected_count":0}`
 
-CRITICAL: Use ONLY the tools listed above in Query() and Mutation() calls. Do NOT invent or guess tool names. If the user asks for functionality that doesn't match any available tool, use realistic mock data instead of fabricating a tool call.
+CRITICAL: Use ONLY the tools listed above in Query() and Mutation() calls. Do NOT invent or guess tool names. Never invent or mock data — if no tool or query supports the request, state clearly what is unsupported.
 
 ## Hoisting & Streaming (CRITICAL)
 

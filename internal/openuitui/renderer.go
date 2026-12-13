@@ -192,6 +192,126 @@ func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {
 		switch n.Name {
 		case "Query":
 			return ctx.evalQueryCall(n, visited)
+		case "@Sum", "@Avg", "@Min", "@Max":
+			if len(n.Args) == 0 {
+				return Node{Kind: KindNumber, Num: 0}
+			}
+			arr := ctx.resolve(n.Args[0], visited)
+			if arr.Kind != KindArray || len(arr.Items) == 0 {
+				return Node{Kind: KindNumber, Num: 0}
+			}
+			sum := 0.0
+			minV := math.Inf(1)
+			maxV := math.Inf(-1)
+			cnt := 0.0
+			for _, it := range arr.Items {
+				it = ctx.resolve(it, visited)
+				if it.Kind == KindNumber {
+					sum += it.Num
+					if it.Num < minV {
+						minV = it.Num
+					}
+					if it.Num > maxV {
+						maxV = it.Num
+					}
+					cnt++
+				}
+			}
+			if cnt == 0 {
+				return Node{Kind: KindNumber, Num: 0}
+			}
+			switch n.Name {
+			case "@Sum":
+				return Node{Kind: KindNumber, Num: sum}
+			case "@Avg":
+				return Node{Kind: KindNumber, Num: sum / cnt}
+			case "@Min":
+				return Node{Kind: KindNumber, Num: minV}
+			case "@Max":
+				return Node{Kind: KindNumber, Num: maxV}
+			}
+		case "@Round", "@Abs", "@Floor", "@Ceil":
+			if len(n.Args) > 0 {
+				v := ctx.resolve(n.Args[0], visited)
+				if v.Kind == KindNumber {
+					switch n.Name {
+					case "@Round":
+						return Node{Kind: KindNumber, Num: math.Round(v.Num)}
+					case "@Abs":
+						return Node{Kind: KindNumber, Num: math.Abs(v.Num)}
+					case "@Floor":
+						return Node{Kind: KindNumber, Num: math.Floor(v.Num)}
+					case "@Ceil":
+						return Node{Kind: KindNumber, Num: math.Ceil(v.Num)}
+					}
+				}
+			}
+			return Node{Kind: KindNumber, Num: 0}
+		case "@First", "@Last":
+			if len(n.Args) > 0 {
+				arr := ctx.resolve(n.Args[0], visited)
+				if arr.Kind == KindArray && len(arr.Items) > 0 {
+					if n.Name == "@First" {
+						return ctx.resolve(arr.Items[0], visited)
+					}
+					return ctx.resolve(arr.Items[len(arr.Items)-1], visited)
+				}
+			}
+			return Node{Kind: KindNull}
+		case "@Filter":
+			if len(n.Args) >= 4 {
+				arr := ctx.resolve(n.Args[0], visited)
+				field := ctx.asString(n.Args[1], visited)
+				op := ctx.asString(n.Args[2], visited)
+				target := ctx.resolve(n.Args[3], visited)
+				if arr.Kind == KindArray {
+					var out []Node
+					for _, it := range arr.Items {
+						it = ctx.resolve(it, visited)
+						var fv Node
+						if it.Kind == KindObject || (it.Kind == KindArray && len(it.Fields) > 0) {
+							fv = ctx.resolve(it.Fields[field], visited)
+						}
+						if matchFilter(fv, op, target) {
+							out = append(out, it)
+						}
+					}
+					return Node{Kind: KindArray, Items: out}
+				}
+			}
+			return Node{Kind: KindArray}
+		case "@Sort":
+			if len(n.Args) >= 2 {
+				arr := ctx.resolve(n.Args[0], visited)
+				field := ctx.asString(n.Args[1], visited)
+				dir := "asc"
+				if len(n.Args) >= 3 {
+					if d := strings.ToLower(ctx.asString(n.Args[2], visited)); d == "desc" {
+						dir = "desc"
+					}
+				}
+				if arr.Kind == KindArray {
+					items := append([]Node(nil), arr.Items...)
+					sort.SliceStable(items, func(i, j int) bool {
+						ai := ctx.resolve(items[i], visited)
+						aj := ctx.resolve(items[j], visited)
+						var va, vb Node
+						if ai.Kind == KindObject || (ai.Kind == KindArray && len(ai.Fields) > 0) {
+							va = ctx.resolve(ai.Fields[field], visited)
+						}
+						if aj.Kind == KindObject || (aj.Kind == KindArray && len(aj.Fields) > 0) {
+							vb = ctx.resolve(aj.Fields[field], visited)
+						}
+						less := compareNodes(va, vb) < 0
+						if dir == "desc" {
+							return !less
+						}
+						return less
+					})
+					return Node{Kind: KindArray, Items: items}
+				}
+			}
+			return Node{Kind: KindArray}
 		case "@Count":
 			if len(n.Args) > 0 {
 				arr := ctx.resolve(n.Args[0], visited)
@@ -397,22 +517,15 @@ func (ctx *RenderContext) renderNode(n Node, width int, visited map[string]bool)
 		return ctx.renderButtons(n, visited)
 	case "Diagram", "FlowDiagram":
 		return ctx.renderDiagram(n, width, visited)
+	case "Query":
+		_ = ctx.evalQueryCall(n, visited)
+		return ""
 	case "Steps":
 		return ctx.renderSteps(n, width, visited)
 	case "Tabs":
 		return ctx.renderTabs(n, width, visited)
 	default:
-		// Generic fallback for unknown components
-		var parts []string
-		for _, a := range n.Args {
-			if s := ctx.renderNode(a, width, visited); s != "" {
-				parts = append(parts, s)
-			}
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "\n")
-		}
-		return styleMuted.Render("[" + n.Name + "]")
+		return lipgloss.NewStyle().Foreground(ColorError).Render("[Unsupported: " + n.Name + "]")
 	}
 }
 
@@ -494,7 +607,7 @@ func (ctx *RenderContext) renderSteps(n Node, width int, visited map[string]bool
 	}
 	arr := ctx.resolve(n.Args[0], visited)
 	if arr.Kind != KindArray || len(arr.Items) == 0 {
-		return ""
+		return styleMuted.Render("(no tabs)")
 	}
 	var lines []string
 	for i, it := range arr.Items {
@@ -530,16 +643,65 @@ func (ctx *RenderContext) renderText(n Node, width int) string {
 	if strings.Contains(text, "┌") && strings.Contains(text, "┐") && (strings.Contains(text, "▶") || strings.Contains(text, "──")) {
 		return renderBoxDiagramText(text, width)
 	}
-	st := lipgloss.NewStyle().Width(width).Foreground(ColorText)
+	rendered := renderMarkdownText(text, size, width)
+	return rendered
+}
+
+func renderMarkdownText(text, size string, width int) string {
+	baseSt := lipgloss.NewStyle().Width(width).Foreground(ColorText)
 	switch size {
 	case "large", "large-heavy":
-		st = st.Bold(true).Foreground(EmberAccent)
+		baseSt = baseSt.Bold(true).Foreground(EmberAccent)
 	case "small-heavy":
-		st = st.Bold(true)
+		baseSt = baseSt.Bold(true)
 	case "small":
-		st = st.Foreground(ColorMuted)
+		baseSt = baseSt.Foreground(ColorMuted)
 	}
-	return st.Render(text)
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "### "):
+			h := strings.TrimPrefix(trimmed, "### ")
+			out = append(out, lipgloss.NewStyle().Bold(true).Foreground(EmberAccent).Width(width).Render(renderInlineBold(h, lipgloss.NewStyle().Bold(true).Foreground(EmberAccent))))
+		case strings.HasPrefix(trimmed, "## "):
+			h := strings.TrimPrefix(trimmed, "## ")
+			out = append(out, lipgloss.NewStyle().Bold(true).Foreground(ColorText).Width(width).Render(renderInlineBold(h, styleTitle)))
+		case strings.HasPrefix(trimmed, "# "):
+			h := strings.TrimPrefix(trimmed, "# ")
+			out = append(out, lipgloss.NewStyle().Bold(true).Foreground(EmberAccent).Width(width).Render(renderInlineBold(h, lipgloss.NewStyle().Bold(true).Foreground(EmberAccent))))
+		default:
+			out = append(out, baseSt.Render(renderInlineBold(line, baseSt)))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func renderInlineBold(s string, base lipgloss.Style) string {
+	if !strings.Contains(s, "**") {
+		return s
+	}
+	boldSt := lipgloss.NewStyle().Bold(true).Foreground(ColorText)
+	var b strings.Builder
+	for len(s) > 0 {
+		start := strings.Index(s, "**")
+		if start < 0 {
+			b.WriteString(s)
+			break
+		}
+		b.WriteString(s[:start])
+		rest := s[start+2:]
+		end := strings.Index(rest, "**")
+		if end < 0 {
+			b.WriteString("**")
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString(boldSt.Render(rest[:end]))
+		s = rest[end+2:]
+	}
+	return b.String()
 }
 
 func (ctx *RenderContext) renderCallout(n Node, width int) string {
@@ -605,7 +767,7 @@ func (ctx *RenderContext) renderStatRow(n Node, width int, visited map[string]bo
 	}
 	arr := ctx.resolve(n.Args[0], visited)
 	if arr.Kind != KindArray || len(arr.Items) == 0 {
-		return ""
+		return styleMuted.Render("(no tabs)")
 	}
 	count := len(arr.Items)
 	cardW := maxInt((width-(count-1))/count, 14)
@@ -1046,18 +1208,47 @@ func (ctx *RenderContext) renderPieChart(n Node, width int, visited map[string]b
 func (ctx *RenderContext) renderQueryDetails(n Node, width int) string {
 	source := ctx.argStr(n, 0)
 	sql := ctx.argStr(n, 1)
-	ms := ctx.argNum(n, 2)
-	rows := ctx.argNum(n, 3)
-	trunc := false
-	if len(n.Args) > 4 && n.Args[4].Kind == KindBool {
-		trunc = n.Args[4].Bool
+	normSQL := strings.Join(strings.Fields(sql), " ")
+
+	// Derive elapsed_ms, row_count, and truncated ONLY from actual QueryCache execution, never LLM numbers.
+	var meta string
+	var matched *Node
+	if ctx.QueryCache != nil {
+		if node, ok := ctx.QueryCache[source+"\x00"+sql]; ok {
+			matched = &node
+		} else {
+			for k, node := range ctx.QueryCache {
+				parts := strings.SplitN(k, "\x00", 2)
+				if len(parts) == 2 && (parts[0] == source || source == "") && strings.Join(strings.Fields(parts[1]), " ") == normSQL {
+					nCopy := node
+					matched = &nCopy
+					break
+				}
+			}
+		}
 	}
-	meta := fmt.Sprintf("SQL [%s · %.0fms · %.0f rows", source, ms, rows)
-	if trunc {
-		meta += " · truncated"
+	if matched != nil && matched.Kind == KindObject {
+		ms := 0.0
+		if f, ok := matched.Fields["elapsed_ms"]; ok && f.Kind == KindNumber {
+			ms = f.Num
+		}
+		rowCount := 0
+		if r, ok := matched.Fields["rows"]; ok && r.Kind == KindArray {
+			rowCount = len(r.Items)
+		}
+		trunc := false
+		if tr, ok := matched.Fields["truncated"]; ok && tr.Kind == KindBool {
+			trunc = tr.Bool
+		}
+		meta = fmt.Sprintf("SQL [%s · %.0fms · %d rows", source, ms, rowCount)
+		if trunc {
+			meta += " · truncated"
+		}
+		meta += "]"
+	} else {
+		meta = fmt.Sprintf("SQL [%s · not executed]", source)
 	}
-	meta += "]"
-	return styleMuted.Render(meta) + "\n" + styleMuted.Render(truncate(strings.Join(strings.Fields(sql), " "), width-2))
+	return styleMuted.Render(meta) + "\n" + styleMuted.Render(truncate(normSQL, width-2))
 }
 
 func (ctx *RenderContext) renderForm(n Node, width int, visited map[string]bool) string {
@@ -1174,6 +1365,9 @@ func (ctx *RenderContext) renderDiagram(n Node, width int, visited map[string]bo
 		}
 	}
 	nodes := ctx.extractStringSlice(n, 0, visited)
+	if len(nodes) == 0 {
+		return styleMuted.Render("(empty diagram)")
+	}
 	var lines []string
 	for i, nd := range nodes {
 		box := styleCard.Render(nd)
@@ -1191,7 +1385,7 @@ func (ctx *RenderContext) renderTabs(n Node, width int, visited map[string]bool)
 	}
 	arr := ctx.resolve(n.Args[0], visited)
 	if arr.Kind != KindArray || len(arr.Items) == 0 {
-		return ""
+		return styleMuted.Render("(no tabs)")
 	}
 	var headers []string
 	var firstBody string
@@ -1540,4 +1734,63 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func matchFilter(fv Node, op string, target Node) bool {
+	if fv.Kind == KindNumber && target.Kind == KindNumber {
+		switch op {
+		case "==":
+			return fv.Num == target.Num
+		case "!=":
+			return fv.Num != target.Num
+		case ">":
+			return fv.Num > target.Num
+		case ">=":
+			return fv.Num >= target.Num
+		case "<":
+			return fv.Num < target.Num
+		case "<=":
+			return fv.Num <= target.Num
+		}
+	}
+	fs := nodeToString(fv)
+	ts := nodeToString(target)
+	switch op {
+	case "==":
+		return fs == ts
+	case "!=":
+		return fs != ts
+	case "contains":
+		return strings.Contains(strings.ToLower(fs), strings.ToLower(ts))
+	case ">":
+		return fs > ts
+	case ">=":
+		return fs >= ts
+	case "<":
+		return fs < ts
+	case "<=":
+		return fs <= ts
+	}
+	return false
+}
+
+func compareNodes(a, b Node) int {
+	if a.Kind == KindNumber && b.Kind == KindNumber {
+		if a.Num < b.Num {
+			return -1
+		}
+		if a.Num > b.Num {
+			return 1
+		}
+		return 0
+	}
+	sa := nodeToString(a)
+	sb := nodeToString(b)
+	if sa < sb {
+		return -1
+	}
+	if sa > sb {
+		return 1
+	}
+	return 0
 }

@@ -49,7 +49,7 @@ ed = EditableTable("Edit customers", "demo", "customers", "id", ["id", "name"], 
 details = QueryDetails("demo", "SELECT * FROM customers", 4, 2, false)
 `
 	out := Render(Parse(src), 80)
-	for _, want := range []string{"┌", "Name", "Alice", "120", "Edit customers", "PK: id", "SQL [demo · 4ms · 2 rows]"} {
+	for _, want := range []string{"┌", "Name", "Alice", "120", "Edit customers", "PK: id", "SQL [demo · not executed]"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in rendered output, got:\n%s", want, out)
 		}
@@ -226,5 +226,94 @@ func TestConfirmChangeStrictProposalLookup(t *testing.T) {
 	m.SetInput(`root = Stack([c])` + "\n" + `c = ConfirmChange("chg_done", "demo", "update", "customers", {}, {})`)
 	if !strings.Contains(m.View(), "✓ Applied") || m.HasWidgets() {
 		t.Fatalf("expected ✓ Applied and no widgets, got:\n%s", m.View())
+	}
+}
+
+func TestBuiltins_MathArrayAndUnsupportedError(t *testing.T) {
+	src := `
+root = Stack([s, f, u])
+nums = [10, 20, 30]
+items = [{"name": "B", "score": 20}, {"name": "A", "score": 10}, {"name": "C", "score": 30}]
+filtered = @Filter(items, "score", ">=", 20)
+sorted = @Sort(filtered, "score", "desc")
+s = TextContent("sum=" + @Sum(nums) + " avg=" + @Avg(nums) + " min=" + @Min(nums) + " max=" + @Max(nums) + " rnd=" + @Round(3.6) + " abs=" + @Abs(-5) + " flr=" + @Floor(3.9) + " cil=" + @Ceil(3.1))
+f = TextContent("first=" + @First(sorted.name) + " last=" + @Last(sorted.name))
+u = @DoesNotExist(nums)
+`
+	out := Render(Parse(src), 80)
+	for _, want := range []string{"sum=60", "avg=20", "min=10", "max=30", "rnd=4", "abs=5", "flr=3", "cil=4", "first=C", "last=B", "Unsupported"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in builtins output, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestQueryDetails_UsesRealExecutionMetrics(t *testing.T) {
+	src := `
+root = Stack([q, d])
+q = Query("query", {"source": "demo", "statement": "SELECT 1"}, {"columns": [], "rows": []})
+d = QueryDetails("demo", "SELECT 1", 999, 888, true)
+`
+	m := NewModel(80, 30)
+	m.SetQueryExecutor(func(source, stmt string) (map[string]any, error) {
+		return map[string]any{
+			"columns":    []string{"one"},
+			"rows":       [][]any{{float64(1)}, {float64(2)}},
+			"elapsed_ms": int64(7),
+			"truncated":  false,
+		}, nil
+	})
+	m.SetInput(src)
+	out := m.View()
+	if strings.Contains(out, "999ms") || strings.Contains(out, "888 rows") {
+		t.Fatalf("QueryDetails must NOT trust LLM-supplied 999ms/888 rows, got:\n%s", out)
+	}
+	if !strings.Contains(out, "7ms") || !strings.Contains(out, "2 rows") {
+		t.Fatalf("expected real execution 7ms · 2 rows in QueryDetails, got:\n%s", out)
+	}
+}
+
+func TestMarkdownHeadingAndBold(t *testing.T) {
+	src := `root = Stack([TextContent("### Top Summary\nTotal is **₹6,000** today.")])`
+	out := Render(Parse(src), 80)
+	if strings.Contains(out, "###") || strings.Contains(out, "**") {
+		t.Fatalf("expected raw ### and ** to be rendered, not literal, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Top Summary") || !strings.Contains(out, "₹6,000") {
+		t.Fatalf("expected heading and bold text content, got:\n%s", out)
+	}
+}
+
+func TestAllComponents_NormalEmptyErrorSmallTerminal(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"StatRow_Normal", `root = Stack([StatRow([{"label":"Orders","value":"22"}])])`},
+		{"StatRow_Empty", `root = Stack([StatRow([])])`},
+		{"Table_Normal", `root = Stack([Table([Col("A", ["x"]), Col("B", [1], "number")])])`},
+		{"Table_Empty", `root = Stack([Table([])])`},
+		{"BarChart_Normal", `root = Stack([BarChart(["A"], [Series("S", [10])])])`},
+		{"BarChart_Empty", `root = Stack([BarChart([], [])])`},
+		{"LineChart_Normal", `root = Stack([LineChart(["A","B"], [Series("S", [10,20])])])`},
+		{"LineChart_Empty", `root = Stack([LineChart([], [])])`},
+		{"PieChart_Normal", `root = Stack([PieChart(["A","B"], [30,70])])`},
+		{"PieChart_Empty", `root = Stack([PieChart([], [])])`},
+		{"Form_Select_Normal", `root = Stack([Form("f", Buttons([Button("Go", Action([]))]), [FormControl("Pick", Select("s", [SelectItem("1","One")]))])])`},
+		{"Form_Select_Empty", `root = Stack([Form("f", Buttons([]), [FormControl("Pick", Select("s", []))])])`},
+		{"Diagram_Normal", `root = Stack([Diagram(["A", "B"])])`},
+		{"Diagram_Empty", `root = Stack([Diagram([])])`},
+		{"Unknown_Error", `root = Stack([NonExistentWidget("x")])`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, w := range []int{80, 30} {
+				out := Render(Parse(tc.src), w)
+				if out == "" {
+					t.Fatalf("%s at width=%d rendered empty string", tc.name, w)
+				}
+			}
+		})
 	}
 }
