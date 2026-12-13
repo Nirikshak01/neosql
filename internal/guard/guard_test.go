@@ -61,3 +61,22 @@ func TestValidateMongo(t *testing.T) {
 		t.Errorf("expected deleteMany to be rejected")
 	}
 }
+
+func TestValidateSQL_BypassAttempts(t *testing.T) {
+	bypasses := []string{
+		"\ufeffDELETE FROM customers",
+		"/*!50000 DROP TABLE customers */",
+		"DO $$ BEGIN DELETE FROM customers; END $$",
+		"SELECT * FROM customers FOR UPDATE",
+		"COPY customers TO '/tmp/out.csv'",
+		"CALL dangerous_proc()",
+		"EXPLAIN DELETE FROM customers",
+		"SELECT $$a;b$$; DROP TABLE customers",
+		"WITH x AS (UPDATE orders SET status='x' RETURNING *) SELECT * FROM x",
+	}
+	for _, q := range bypasses {
+		if _, err := ValidateSQL(q); err == nil {
+			t.Errorf("BYPASS VULNERABILITY: expected %q to be rejected", q)
+		}
+	}
+}

@@ -411,6 +411,7 @@ func (m Model) handleOpenUIInteraction(msg openuitui.InteractionMsg) (Model, tea
 					m.errMsg = err.Error()
 					return m, nil
 				}
+				_ = connectors.DefaultAuditLogger().Log(*rec, p.Preview.Change.Keys, p.Preview.Change.Values)
 				m.openui.ClearQueryCache()
 				m.openui.Rerender()
 				if s, err := m.conn.Schema(m.ctx, false); err == nil {
@@ -1083,10 +1084,12 @@ func (m Model) applyPendingChanges() (Model, tea.Cmd) {
 	}
 	applied := 0
 	for _, ch := range m.pendingChanges {
-		if _, err := m.conn.Apply(m.ctx, ch); err != nil {
+		rec, err := m.conn.Apply(m.ctx, ch)
+		if err != nil {
 			m.errMsg = fmt.Sprintf("Apply failed after %d changes: %v", applied, err)
 			return m, nil
 		}
+		_ = connectors.DefaultAuditLogger().Log(*rec, ch.Keys, ch.Values)
 		applied++
 	}
 	m.pendingChanges = nil

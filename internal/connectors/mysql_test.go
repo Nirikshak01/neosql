@@ -63,4 +63,41 @@ func TestMySQLConnector_Contract(t *testing.T) {
 	if err != nil || audit.AffectedCount != 1 {
 		t.Fatalf("Apply failed: err=%v audit=%+v", err, audit)
 	}
+
+	// Composite PK, NULL, date, and FK constraint checks
+	_, _ = conn.db.ExecContext(ctx, "DROP TABLE IF EXISTS neosql_comp_items")
+	_, err = conn.db.ExecContext(ctx, `
+		CREATE TABLE neosql_comp_items (
+			parent_id INT NOT NULL,
+			sub_id INT NOT NULL,
+			note VARCHAR(64) NULL,
+			created_at DATE NOT NULL,
+			PRIMARY KEY (parent_id, sub_id),
+			FOREIGN KEY (parent_id) REFERENCES ember_contract_items(id)
+		)
+	`)
+	if err != nil {
+		t.Fatalf("create composite table: %v", err)
+	}
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpInsert,
+		Target: "neosql_comp_items",
+		Values: map[string]any{"parent_id": 1, "sub_id": 10, "note": nil, "created_at": "2026-12-13"},
+	}); err != nil {
+		t.Fatalf("mysql composite insert: %v", err)
+	}
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpInsert,
+		Target: "neosql_comp_items",
+		Values: map[string]any{"parent_id": 999, "sub_id": 1, "created_at": "2026-12-13"},
+	}); err == nil {
+		t.Fatal("expected mysql FK error")
+	}
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpDelete,
+		Target: "neosql_comp_items",
+		Keys:   map[string]any{"parent_id": 1, "sub_id": 10},
+	}); err != nil {
+		t.Fatalf("mysql composite delete: %v", err)
+	}
 }

@@ -168,3 +168,102 @@ func TestSQLiteConnector_PreviewCascadeCount(t *testing.T) {
 		t.Fatalf("expected CascadeDeletes[children]=3, got %+v", prev.CascadeDeletes)
 	}
 }
+
+func TestSQLiteConnector_CompositeKeysNullDatesFKErrors(t *testing.T) {
+	conn, err := NewSQLiteConnector("comp", ":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	err = conn.ExecInit(ctx, `
+		CREATE TABLE tenants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE items (
+			tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+			item_id INTEGER NOT NULL,
+			note TEXT,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (tenant_id, item_id)
+		);
+		INSERT INTO tenants VALUES (1, 'Acme');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert with NULL note and ISO date
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpInsert,
+		Target: "items",
+		Values: map[string]any{"tenant_id": 1, "item_id": 10, "note": nil, "created_at": "2026-12-13T10:30:00Z"},
+	}); err != nil {
+		t.Fatalf("insert composite+null+date: %v", err)
+	}
+
+	// Update with incomplete composite PK must be refused
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpUpdate,
+		Target: "items",
+		Keys:   map[string]any{"tenant_id": 1},
+		Values: map[string]any{"note": "bad"},
+	}); err == nil {
+		t.Fatal("expected incomplete composite PK update to fail")
+	}
+
+	// Update with full composite PK succeeds
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpUpdate,
+		Target: "items",
+		Keys:   map[string]any{"tenant_id": 1, "item_id": 10},
+		Values: map[string]any{"note": "updated"},
+	}); err != nil {
+		t.Fatalf("update composite PK: %v", err)
+	}
+
+	// FK violation on insert must fail
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpInsert,
+		Target: "items",
+		Values: map[string]any{"tenant_id": 999, "item_id": 1, "created_at": "2026-12-13"},
+	}); err == nil {
+		t.Fatal("expected FK violation on invalid tenant_id")
+	}
+
+	// Delete with composite PK succeeds
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpDelete,
+		Target: "items",
+		Keys:   map[string]any{"tenant_id": 1, "item_id": 10},
+	}); err != nil {
+		t.Fatalf("delete composite PK: %v", err)
+	}
+}
+
+func TestSQLiteConnector_TimeoutAndReconnect(t *testing.T) {
+	tmp := t.TempDir() + "/reconn.db"
+	conn, err := NewSQLiteConnector("reconn", tmp, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.ExecInit(context.Background(), "CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1);"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Already-expired context must return timeout/canceled error
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := conn.Query(expiredCtx, "SELECT * FROM t"); err == nil {
+		t.Fatal("expected error on expired context")
+	}
+
+	// Simulate dropped roDB and verify Query reconnects cleanly
+	_ = conn.roDB.Close()
+	res, err := conn.Query(context.Background(), "SELECT * FROM t")
+	if err != nil {
+		t.Fatalf("expected Query to reconnect after roDB drop, got: %v", err)
+	}
+	if len(res.Rows) != 1 {
+		t.Fatalf("expected 1 row after reconnect, got %d", len(res.Rows))
+	}
+}

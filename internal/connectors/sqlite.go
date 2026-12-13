@@ -228,8 +228,17 @@ func (c *SQLiteConnector) Query(ctx context.Context, statement string) (*QueryRe
 }
 
 func (c *SQLiteConnector) execSelect(ctx context.Context, query string, maxRows int) (*QueryResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	rows, err := c.roDB.QueryContext(ctx, query)
+	if err != nil && c.dsn != ":memory:" && !strings.Contains(c.dsn, "mode=memory") && ctx.Err() == nil {
+		// Attempt one reconnect if the read-only pool was dropped/closed
+		if rErr := c.reconnectRO(); rErr == nil {
+			rows, err = c.roDB.QueryContext(ctx, query)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -591,6 +600,30 @@ func queryMapsTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (c *SQLiteConnector) reconnectRO() error {
+	sep := "?"
+	if strings.Contains(c.dsn, "?") {
+		sep = "&"
+	}
+	roURI := c.dsn + sep + "mode=ro"
+	if !strings.HasPrefix(c.dsn, "file:") {
+		roURI = "file:" + c.dsn + "?mode=ro"
+	}
+	roDB, err := sql.Open("sqlite", roURI)
+	if err != nil {
+		return err
+	}
+	if _, err := roDB.Exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;"); err != nil {
+		_ = roDB.Close()
+		return err
+	}
+	if c.roDB != nil {
+		_ = c.roDB.Close()
+	}
+	c.roDB = roDB
+	return nil
 }
 
 func quoteIdent(ident string) string {
