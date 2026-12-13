@@ -336,3 +336,60 @@ func TestAgent_OfflineThisMonthShowsLatestAvailable(t *testing.T) {
 		t.Fatalf("expected offline this-month response to mention %s or latest available month, got:\n%s", thisMonth, out)
 	}
 }
+
+func TestAgent_DeduplicatesProposeChangeErrors(t *testing.T) {
+	base, err := connectors.NewSQLiteConnector("demo", ":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	_ = base.ExecInit(context.Background(), `
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE customers (id INT PRIMARY KEY, name TEXT);
+		CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT REFERENCES customers(id));
+		INSERT INTO customers VALUES (1, 'Aarav');
+		INSERT INTO orders VALUES (10, 1);
+	`)
+	reg := connectors.NewRegistry()
+	reg.Add(base)
+	runner := &ToolRunner{Registry: reg, Proposals: connectors.NewProposalStore()}
+
+	var sawDedupNote bool
+	step := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []Message `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "cached_duplicate") {
+				sawDedupNote = true
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		if step < 2 {
+			step++
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"p1\",\"type\":\"function\",\"function\":{\"name\":\"propose_change\",\"arguments\":\"{\\\"source\\\":\\\"demo\\\",\\\"change\\\":{\\\"op\\\":\\\"delete\\\",\\\"target\\\":\\\"customers\\\",\\\"keys\\\":{\\\"id\\\":1}}}\"}}]}}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			flusher.Flush()
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"root = Stack([Callout(\\\"error\\\", \\\"FK Blocked\\\", \\\"Cannot delete customer 1\\\")])\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer mockLLM.Close()
+
+	ag := NewAgent(runner, LLMConfig{BaseURL: mockLLM.URL, Model: "m", APIKey: "sk-test"})
+	out, err := ag.Run(context.Background(), "demo", "Delete customer #1", nil, nil, func(StreamEvent) {})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !sawDedupNote {
+		t.Fatal("expected repeated propose_change error to be deduplicated with cached_duplicate")
+	}
+	if !strings.Contains(out, "FK Blocked") {
+		t.Fatalf("expected error callout, got %q", out)
+	}
+}

@@ -234,8 +234,10 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 	tools := ToolDefinitions()
 	maxSteps := a.Config.EffectiveMaxToolSteps()
 	queryCache := make(map[string]string)
+	proposeCache := make(map[string]string)
 	var lastQueryResult string
 	var lastQuerySQL string
+	var lastToolErr string
 
 	for step := 0; step < maxSteps; step++ {
 		stepTools := tools
@@ -257,7 +259,7 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 
 		if len(toolCalls) == 0 || stepTools == nil {
 			if strings.TrimSpace(content) == "" {
-				content = buildEmergencyFallbackUI(source, dialect, readOnly, lastQuerySQL, lastQueryResult)
+				content = buildEmergencyFallbackUI(source, dialect, readOnly, lastQuerySQL, lastQueryResult, lastToolErr)
 				emit(StreamEvent{Type: "token", Content: content})
 			}
 			emit(StreamEvent{Type: "done", Content: content})
@@ -272,9 +274,10 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 
 		for _, tc := range toolCalls {
 			emit(StreamEvent{Type: "tool_start", Tool: tc.Function.Name, Detail: tc.Function.Arguments})
-			res, execErr := a.executeWithDedup(ctx, tc, queryCache, schemaCache, &lastQuerySQL, &lastQueryResult)
+			res, execErr := a.executeWithDedup(ctx, tc, queryCache, schemaCache, proposeCache, &lastQuerySQL, &lastQueryResult)
 			if execErr != nil {
 				safeMsg := secrets.RedactSecrets(execErr.Error())
+				lastToolErr = safeMsg
 				res = fmt.Sprintf(`{"error": %q}`, safeMsg)
 				emit(StreamEvent{Type: "tool_done", Tool: tc.Function.Name, Detail: safeMsg, Error: true})
 			} else {
@@ -288,13 +291,13 @@ func (a *Agent) Run(ctx context.Context, source string, prompt string, history [
 		}
 	}
 
-	fallback := buildEmergencyFallbackUI(source, dialect, readOnly, lastQuerySQL, lastQueryResult)
+	fallback := buildEmergencyFallbackUI(source, dialect, readOnly, lastQuerySQL, lastQueryResult, lastToolErr)
 	emit(StreamEvent{Type: "token", Content: fallback})
 	emit(StreamEvent{Type: "done", Content: fallback})
 	return fallback, nil
 }
 
-func (a *Agent) executeWithDedup(ctx context.Context, tc ToolCall, queryCache, schemaCache map[string]string, lastSQL, lastRes *string) (string, error) {
+func (a *Agent) executeWithDedup(ctx context.Context, tc ToolCall, queryCache, schemaCache, proposeCache map[string]string, lastSQL, lastRes *string) (string, error) {
 	switch tc.Function.Name {
 	case "query":
 		var args struct {
@@ -332,6 +335,19 @@ func (a *Agent) executeWithDedup(ctx context.Context, tc ToolCall, queryCache, s
 			schemaCache[key] = res
 			return res, nil
 		}
+	case "propose_change":
+		key := normalizeSQLKey(tc.Function.Arguments)
+		if prev, ok := proposeCache[key]; ok {
+			return fmt.Sprintf(`{"cached_duplicate":true,"note":"This exact propose_change was already run; do not repeat it. Render ConfirmChange or explain the error to the user now.","previous":%s}`, prev), nil
+		}
+		res, err := a.Runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
+		if err != nil {
+			errJSON, _ := json.Marshal(map[string]string{"error": secrets.RedactSecrets(err.Error())})
+			proposeCache[key] = string(errJSON)
+			return "", err
+		}
+		proposeCache[key] = res
+		return res, nil
 	}
 	return a.Runner.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
 }
@@ -364,8 +380,14 @@ func formatCompactSchema(s *connectors.SchemaInfo) string {
 	return b.String()
 }
 
-func buildEmergencyFallbackUI(source, dialect string, readOnly bool, lastSQL, lastResult string) string {
+func buildEmergencyFallbackUI(source, dialect string, readOnly bool, lastSQL, lastResult, lastToolErr string) string {
 	msg := "Reached tool step limit. Showing available summary."
+	if lastToolErr != "" {
+		return fmt.Sprintf(
+			"root = Stack([badge, note])\nbadge = SourceBadge(%q, %q, %v)\nnote = Callout(\"error\", \"Operation Stopped\", %q)",
+			source, dialect, readOnly, lastToolErr,
+		)
+	}
 	if lastResult != "" {
 		return fmt.Sprintf(
 			"root = Stack([badge, note, details])\nbadge = SourceBadge(%q, %q, %v)\nnote = Callout(\"warning\", \"Partial Result\", %q)\ndetails = QueryDetails(%q, %q, 0, 0, false)",

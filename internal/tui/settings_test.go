@@ -184,4 +184,11 @@ func TestSettings_LightAndTokyoNightThemes(t *testing.T) {
 	if tokyoPal.Name != "tokyo-night" || tokyoPal.Bg == nil {
 		t.Fatalf("expected valid tokyo-night palette with Bg, got %+v", tokyoPal)
 	}
+
+	m := setupDemoModel(t)
+	ApplyTheme("tokyo-night")
+	m.applyThemeToInputs()
+	if m.chatInput.FocusedStyle.EndOfBuffer.GetBackground() != tokyoPal.Bg {
+		t.Fatalf("expected chatInput EndOfBuffer background to match tokyo-night %v, got %v", tokyoPal.Bg, m.chatInput.FocusedStyle.EndOfBuffer.GetBackground())
+	}
 }

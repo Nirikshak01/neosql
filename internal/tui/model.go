@@ -259,6 +259,8 @@ func New(ctx context.Context, reg *connectors.Registry, sourceName string, ag *a
 		})
 	}
 
+	m.applyThemeToInputs()
+
 	if len(schema.Tables) > 0 {
 		for i, t := range schema.Tables {
 			res, qErr := fetchTablePage(ctx, conn, t, 0, "", "", "")
@@ -304,6 +306,10 @@ func (m *Model) applyThemeToInputs() {
 	m.chatInput.BlurredStyle.Prompt = styleMuted
 	m.chatInput.FocusedStyle.CursorLine = base
 	m.chatInput.BlurredStyle.CursorLine = base
+	m.chatInput.FocusedStyle.EndOfBuffer = base
+	m.chatInput.BlurredStyle.EndOfBuffer = base
+	m.chatInput.FocusedStyle.LineNumber = base
+	m.chatInput.BlurredStyle.LineNumber = base
 	m.filterInput.TextStyle = styleText
 	m.filterInput.PlaceholderStyle = styleMuted
 	m.editInput.TextStyle = styleText
