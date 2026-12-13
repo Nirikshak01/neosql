@@ -34,7 +34,7 @@ func TestParseStreamingPartialChunks(t *testing.T) {
 	// Remaining chunks: full render
 	m.AppendChunk(chunks[3] + chunks[4])
 	v3 := m.View()
-	for _, want := range []string{"Orders", "600", "Hardware", "58200", "█"} {
+	for _, want := range []string{"Orders", "600", "Hardware", "58,200", "█"} {
 		if !strings.Contains(v3, want) {
 			t.Fatalf("expected %q in final render, got:\n%s", want, v3)
 		}
@@ -360,7 +360,7 @@ root = Stack([tbl, chart])
 		QueryFn: queryFn,
 	}
 	goodOut := RenderWithContext(goodCtx)
-	if !strings.Contains(goodOut, "Rohan Kapoor") || !strings.Contains(goodOut, "Aarav Sharma") || !strings.Contains(goodOut, "27600") {
+	if !strings.Contains(goodOut, "Rohan Kapoor") || !strings.Contains(goodOut, "Aarav Sharma") || !strings.Contains(goodOut, "27,600") {
 		t.Fatalf("expected named columns table and chart to render values, got:\n%s", goodOut)
 	}
 }

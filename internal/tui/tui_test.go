@@ -279,7 +279,7 @@ func TestTUI_LoadingEmptyErrorStatesAndScroll(t *testing.T) {
 	m.activeTab = tabOpenUI
 	m.streaming = true
 	m.openui.SetInput("")
-	if !strings.Contains(m.View(), "Waiting for OpenUI stream") {
+	if !strings.Contains(m.View(), "Loading query & streaming OpenUI") {
 		t.Fatalf("expected OpenUI loading state, got:\n%s", m.View())
 	}
 }
@@ -318,5 +318,25 @@ func TestTUIChat_ExpandQuerySQLAndError(t *testing.T) {
 	}
 	if !strings.Contains(v, "bad_table") || !strings.Contains(v, "no such table") {
 		t.Fatalf("expected expanded tool error in chat pane, got:\n%s", v)
+	}
+}
+
+func TestPhase5_UXSummaryFormatAndErrorNextStep(t *testing.T) {
+	m := setupDemoModel(t)
+	m.activeTab = tabOpenUI
+	m.openui.SetInput("")
+	m.chatHistory = append(m.chatHistory, chatEntry{Role: "error", Text: "LLM API 401: invalid key"})
+
+	v := m.View()
+	if !strings.Contains(v, "Ctrl+P") || !strings.Contains(v, "invalid key") {
+		t.Fatalf("expected OpenUI error state with next-step guidance (Ctrl+P), got:\n%s", v)
+	}
+
+	// Scroll down & up in OpenUI with long content
+	m.openui.SetInput("root = Stack([TextContent(\"L1\"), TextContent(\"L2\"), TextContent(\"L3\"), TextContent(\"L4\"), TextContent(\"L5\"), BarChart([\"CatA\", \"CatB\"], [Series(\"Rev (₹)\", [125000, 45000])])])")
+	m.openui.Finalize()
+	v2 := m.View()
+	if !strings.Contains(v2, "1,25,000") && !strings.Contains(v2, "125,000") {
+		t.Fatalf("expected comma-formatted number in chart, got:\n%s", v2)
 	}
 }

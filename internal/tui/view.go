@@ -498,12 +498,17 @@ func (m Model) renderSQLTab(w, h int) string {
 func (m Model) renderOpenUITab(w, h int) string {
 	if m.openui.Raw() == "" {
 		if m.streaming {
-			return styleAccent.Render("▌ Waiting for OpenUI stream…")
+			return styleAccent.Render("▌ Loading query & streaming OpenUI…")
+		}
+		if len(m.chatHistory) > 0 && m.chatHistory[len(m.chatHistory)-1].Role == "error" {
+			errText := m.chatHistory[len(m.chatHistory)-1].Text
+			return styleErr.Render("Error: "+truncate(errText, w-8)) + "\n\n" +
+				styleMuted.Render(truncate("Next step: Press [c] to retry/edit prompt, [Ctrl+O] to inspect SQL/error, or [Ctrl+P] to check AI Settings.", w))
 		}
 		if m.ag != nil && (m.ag.Config.IsConfigured() || m.ag.Config.Offline) {
-			return styleMuted.Render("Ask a question in the left AI prompt pane (press [Tab] to focus) to render live OpenUI charts, tables, and diffs here.")
+			return styleMuted.Render("Ask a question in the left AI prompt pane (press [Tab] or [c] to focus) to render live OpenUI charts, tables, and diffs here.")
 		}
-		return styleMuted.Render("OpenUI Canvas — Set NEOSQL_BASE_URL, NEOSQL_MODEL, NEOSQL_API_KEY (or run `neosql demo --offline`) to stream OpenUI Lang widgets.")
+		return styleMuted.Render("OpenUI Canvas — Press [Ctrl+P] to configure AI Settings (or run `neosql demo --offline`).")
 	}
 	return m.openui.View()
 }
@@ -574,7 +579,7 @@ func (m Model) renderBottomBar() string {
 	} else {
 		msg := ""
 		if m.errMsg != "" {
-			msg = "  │  " + styleErr.Render(truncate(m.errMsg, avail))
+			msg = "  │  " + styleErr.Render(truncate(m.errMsg+" ([Esc] Dismiss)", avail))
 		} else if m.statusMsg != "" {
 			msg = "  │  " + styleOk.Render(truncate(m.statusMsg, avail))
 		}

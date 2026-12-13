@@ -1850,10 +1850,43 @@ func unionKeys(a, b map[string]string) []string {
 }
 
 func formatNumber(v float64) string {
-	if v == float64(int64(v)) {
-		return strconv.FormatInt(int64(v), 10)
+	neg := v < 0
+	if neg {
+		v = -v
 	}
-	return fmt.Sprintf("%.2f", v)
+	var intPart int64
+	frac := ""
+	if v == float64(int64(v)) {
+		intPart = int64(v)
+	} else {
+		s := fmt.Sprintf("%.2f", v)
+		parts := strings.SplitN(s, ".", 2)
+		intPart, _ = strconv.ParseInt(parts[0], 10, 64)
+		frac = "." + parts[1]
+	}
+	formatted := formatIndianInt(intPart) + frac
+	if neg {
+		return "-" + formatted
+	}
+	return formatted
+}
+
+func formatIndianInt(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	last3 := s[len(s)-3:]
+	rest := s[:len(s)-3]
+	var groups []string
+	for len(rest) > 2 {
+		groups = append([]string{rest[len(rest)-2:]}, groups...)
+		rest = rest[:len(rest)-2]
+	}
+	if rest != "" {
+		groups = append([]string{rest}, groups...)
+	}
+	return strings.Join(groups, ",") + "," + last3
 }
 
 func truncate(s string, max int) string {
