@@ -12,6 +12,9 @@ func TestMongoConnector_Contract(t *testing.T) {
 		dsn = os.Getenv("EMBER_TEST_MONGO_DSN")
 	}
 	if dsn == "" {
+		if os.Getenv("NEOSQL_REQUIRE_REAL_DBS") == "1" {
+			t.Fatal("NEOSQL_TEST_MONGO_DSN not set while NEOSQL_REQUIRE_REAL_DBS=1")
+		}
 		t.Skip("NEOSQL_TEST_MONGO_DSN not set; skipping MongoDB integration test")
 	}
 
@@ -63,6 +66,25 @@ func TestMongoConnector_Contract(t *testing.T) {
 		Values: map[string]any{"name": "Alpha-2"},
 	})
 	if err != nil || audit.AffectedCount != 1 {
-		t.Fatalf("Apply failed: err=%v audit=%+v", err, audit)
+		t.Fatalf("Apply update failed: err=%v audit=%+v", err, audit)
+	}
+
+	// Add (Insert)
+	if _, err := conn.Apply(ctx, Change{
+		Op:     OpInsert,
+		Target: "ember_contract_items",
+		Values: map[string]any{"_id": "item_2", "name": "Beta"},
+	}); err != nil {
+		t.Fatalf("Apply insert failed: %v", err)
+	}
+
+	// Delete
+	delAudit, err := conn.Apply(ctx, Change{
+		Op:     OpDelete,
+		Target: "ember_contract_items",
+		Keys:   map[string]any{"_id": "item_2"},
+	})
+	if err != nil || delAudit.AffectedCount != 1 {
+		t.Fatalf("Apply delete failed: err=%v audit=%+v", err, delAudit)
 	}
 }

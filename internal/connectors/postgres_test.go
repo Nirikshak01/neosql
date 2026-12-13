@@ -12,6 +12,9 @@ func TestPostgresConnector_Contract(t *testing.T) {
 		dsn = os.Getenv("EMBER_TEST_POSTGRES_DSN")
 	}
 	if dsn == "" {
+		if os.Getenv("NEOSQL_REQUIRE_REAL_DBS") == "1" {
+			t.Fatal("NEOSQL_TEST_POSTGRES_DSN not set while NEOSQL_REQUIRE_REAL_DBS=1")
+		}
 		t.Skip("NEOSQL_TEST_POSTGRES_DSN not set; skipping Postgres integration test")
 	}
 

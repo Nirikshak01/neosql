@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, v0.2]
   pull_request:
 
 jobs:
@@ -52,6 +52,7 @@ jobs:
 
       - name: Run Go unit & real DB integration tests (Postgres, MySQL, MongoDB)
         env:
+          NEOSQL_REQUIRE_REAL_DBS: "1"
           NEOSQL_TEST_POSTGRES_DSN: postgres://neosql:neosql_test_password@localhost:5432/neosql_test?sslmode=disable
           NEOSQL_TEST_MYSQL_DSN: mysql://root:neosql_test_password@127.0.0.1:3306/neosql_test
           NEOSQL_TEST_MONGO_DSN: mongodb://127.0.0.1:27017/neosql_test
