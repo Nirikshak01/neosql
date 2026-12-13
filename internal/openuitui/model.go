@@ -87,7 +87,15 @@ func (m *Model) SetSize(w, h int) {
 func (m *Model) SetInput(raw string) {
 	m.raw = raw
 	m.scrollY = 0
+	m.ctx.Finalized = false
 	m.ctx.Program = Parse(raw)
+	m.rerender()
+}
+
+// Finalize marks the stream as finished so incomplete streaming indicators are cleared
+// and query-cache fallbacks can render if needed.
+func (m *Model) Finalize() {
+	m.ctx.Finalized = true
 	m.rerender()
 }
 

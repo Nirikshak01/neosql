@@ -60,6 +60,53 @@ type ProposalLookup func(changeID string) (ProposalInfo, bool)
 // QueryExecutor executes a live read-only query referenced by OpenUI Query() calls.
 type QueryExecutor func(source, statement string) (map[string]any, error)
 
+// SupportedComponents returns the exact set of OpenUI Lang components and item helpers
+// that the pure-Go terminal renderer actually draws.
+func SupportedComponents() map[string]bool {
+	return map[string]bool{
+		"Stack":                 true,
+		"Card":                  true,
+		"CardHeader":            true,
+		"InlineHeader":          true,
+		"TextContent":           true,
+		"MarkDownRenderer":      true,
+		"Callout":               true,
+		"TextCallout":           true,
+		"CodeBlock":             true,
+		"Separator":             true,
+		"SourceBadge":           true,
+		"StatRow":               true,
+		"Table":                 true,
+		"Col":                   true,
+		"EditableTable":         true,
+		"ConfirmChange":         true,
+		"BarChart":              true,
+		"HorizontalBarChart":    true,
+		"LineChart":             true,
+		"AreaChart":             true,
+		"Series":                true,
+		"PieChart":              true,
+		"SingleStackedBarChart": true,
+		"RadialChart":           true,
+		"QueryDetails":          true,
+		"Form":                  true,
+		"FormControl":           true,
+		"Select":                true,
+		"SelectItem":            true,
+		"RadioGroup":            true,
+		"RadioItem":             true,
+		"Button":                true,
+		"Buttons":               true,
+		"Diagram":               true,
+		"FlowDiagram":           true,
+		"Query":                 true,
+		"Steps":                 true,
+		"StepsItem":             true,
+		"Tabs":                  true,
+		"TabItem":               true,
+	}
+}
+
 // RenderContext holds state during a single render pass.
 type RenderContext struct {
 	Program        *Program
@@ -71,6 +118,7 @@ type RenderContext struct {
 	QueryCache     map[string]Node
 	ProposalLookup ProposalLookup
 	Locals         map[string]Node
+	Finalized      bool
 }
 
 // Render renders a parsed Program to a Lip Gloss string for the given terminal width.
@@ -94,26 +142,91 @@ func RenderWithContext(ctx *RenderContext) string {
 	}
 	ctx.Widgets = nil
 
+	// Pre-evaluate Query() bindings so QueryCache is populated even if root is partial or uses an unknown component.
+	for _, k := range ctx.Program.Order {
+		if b, exists := ctx.Program.Bindings[k]; exists && b.Kind == KindCall && b.Name == "Query" {
+			_ = ctx.evalQueryCall(b, make(map[string]bool))
+		}
+	}
+
 	root, ok := ctx.Program.Bindings["root"]
 	if !ok {
 		if len(ctx.Program.Order) == 0 {
 			return ""
 		}
-		// Render bindings in order if root hasn't been seen yet
+		// Evaluate any Query bindings first, then render bindings in order if root hasn't been seen yet
 		var parts []string
 		for _, k := range ctx.Program.Order {
 			if rendered := ctx.renderNode(ctx.Program.Bindings[k], ctx.Width, make(map[string]bool)); rendered != "" {
 				parts = append(parts, rendered)
 			}
 		}
-		return strings.Join(parts, "\n\n")
+		out := strings.Join(parts, "\n\n")
+		if len(ctx.QueryCache) > 0 && (strings.TrimSpace(out) == "" || strings.Contains(out, "[Unsupported:")) {
+			if fb := renderQueryCacheFallback(ctx.QueryCache, ctx.Width); fb != "" {
+				return fb
+			}
+		}
+		return out
 	}
 
 	out := ctx.renderNode(root, ctx.Width, make(map[string]bool))
-	if ctx.Program.Partial {
+	if len(ctx.QueryCache) > 0 && (strings.TrimSpace(out) == "" || strings.Contains(out, "[Unsupported:")) {
+		if fb := renderQueryCacheFallback(ctx.QueryCache, ctx.Width); fb != "" {
+			return fb
+		}
+	}
+	if ctx.Program.Partial && !ctx.Finalized {
 		out += "\n" + styleMuted.Render("▌ streaming…")
 	}
 	return out
+}
+
+func renderQueryCacheFallback(cache map[string]Node, width int) string {
+	for _, node := range cache {
+		colsNode, okC := node.Fields["columns"]
+		rowsNode, okR := node.Fields["rows"]
+		if !okC || !okR || colsNode.Kind != KindArray || len(colsNode.Items) == 0 {
+			continue
+		}
+		headers := make([]string, len(colsNode.Items))
+		for i, c := range colsNode.Items {
+			headers[i] = c.Str
+		}
+		var rows [][]string
+		for _, rNode := range rowsNode.Items {
+			row := make([]string, len(headers))
+			for ci := range headers {
+				if ci < len(rNode.Items) {
+					row[ci] = nodeScalarString(rNode.Items[ci])
+				}
+			}
+			rows = append(rows, row)
+		}
+		return renderGridTable(headers, rows, make([]bool, len(headers)), width, 20)
+	}
+	return ""
+}
+
+func nodeScalarString(n Node) string {
+	switch n.Kind {
+	case KindString:
+		return n.Str
+	case KindNumber:
+		if n.Num == float64(int64(n.Num)) {
+			return fmt.Sprintf("%d", int64(n.Num))
+		}
+		return fmt.Sprintf("%.2f", n.Num)
+	case KindBool:
+		if n.Bool {
+			return "true"
+		}
+		return "false"
+	case KindNull:
+		return ""
+	default:
+		return ""
+	}
 }
 
 func (ctx *RenderContext) resolve(n Node, visited map[string]bool) Node {

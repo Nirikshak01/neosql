@@ -428,6 +428,7 @@ func (m Model) handleAgentEvent(msg agentEventMsg) (Model, tea.Cmd) {
 			if m.openui.Raw() == "" {
 				m.openui.SetInput(uiOut)
 			}
+			m.openui.Finalize()
 			if m.pendingPrompt != "" {
 				m.chatTurns = append(m.chatTurns, chatTurn{
 					Prompt:    m.pendingPrompt,
@@ -444,6 +445,7 @@ func (m Model) handleAgentEvent(msg agentEventMsg) (Model, tea.Cmd) {
 		return m, nil
 	case "error":
 		m.streaming = false
+		m.openui.Finalize()
 		m.chatHistory = append(m.chatHistory, chatEntry{Role: "error", Text: msg.ev.Content})
 		return m, nil
 	}
